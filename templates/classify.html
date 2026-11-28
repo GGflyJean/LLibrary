@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}分类 - LLibrary{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>按 ISBN 补全分类</h1>
+  <a href="/">返回书库</a>
+</div>
+<p class="muted">
+  从 OPAC 按 ISBN 查询中图法分类号。任务在后台运行，ISBN 会按子批次分配到不同 OPAC 源；
+  同一源串行请求并遵守最小间隔，不同源之间并发。只更新非手工分类，优先保留更细的分类号，不会把更细的分类降级为更粗的分类。
+</p>
+
+{% if running %}
+<div class="banner">
+  正在分类（{{ progress_scope() }}）：{{ progress_source() }} · {{ progress_processed() }}/{{ progress_total() }}
+  · 已更新 {{ progress_updated() }} · 未命中 {{ progress_missed() }} · 错误 {{ progress_errors() }}
+</div>
+{% endif %}
+
+<div class="actions classify-actions">
+  <form method="post" action="/classify" class="inline">
+    <input type="hidden" name="scope" value="missing">
+    <button type="submit">补全未分类（按 ISBN）</button>
+  </form>
+  <form method="post" action="/classify" class="inline">
+    <input type="hidden" name="scope" value="all">
+    <button type="submit" class="secondary">细化全部自动分类（按 ISBN）</button>
+  </form>
+</div>
+
+<h2>OPAC 源与限速</h2>
+{% if sources.is_empty() %}
+<p class="empty">没有启用的 OPAC 源。请检查 OPAC_SOURCES_FILE 配置。</p>
+{% else %}
+<table class="files">
+  <thead><tr><th>ID</th><th>名称</th><th>最小间隔</th><th>URL 模板</th></tr></thead>
+  <tbody>
+  {% for source in sources %}
+    <tr>
+      <td>{{ source.id }}</td>
+      <td>{{ source.name }}</td>
+      <td>{{ source.delay_ms }} ms</td>
+      <td class="path">{{ source.url }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<h2>最近分类任务</h2>
+<table class="files">
+  <thead>
+    <tr>
+      <th>ID</th><th>范围</th><th>状态</th><th>开始</th><th>结束</th>
+      <th>总数</th><th>已更新</th><th>细化</th><th>未命中</th><th>缓存</th><th>错误</th><th>耗时</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for run in runs %}
+    <tr>
+      <td>{{ run.id }}</td>
+      <td>{{ run.scope }}</td>
+      <td>{{ run.status }}</td>
+      <td>{{ run.started_at }}</td>
+      <td>{{ run.finished_label() }}</td>
+      <td>{{ run.stats.total }}</td>
+      <td>{{ run.stats.updated }}</td>
+      <td>{{ run.stats.refined }}</td>
+      <td>{{ run.stats.missed }}</td>
+      <td>{{ run.stats.cached }}</td>
+      <td>{{ run.stats.errors }}</td>
+      <td>{{ run.stats.duration_ms }} ms</td>
+    </tr>
+    {% if !run.error_label().is_empty() %}
+    <tr><td colspan="12" class="error">{{ run.error_label() }}</td></tr>
+    {% endif %}
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if running %}
+<script>
+  setTimeout(function () { window.location.reload(); }, 3000);
+</script>
+{% endif %}
+{% endblock %}

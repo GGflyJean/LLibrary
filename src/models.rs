@@ -69,6 +69,64 @@ pub struct ScanReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ClassifyStats {
+    pub total: usize,
+    pub processed: usize,
+    pub updated: usize,
+    pub refined: usize,
+    pub unchanged: usize,
+    pub missed: usize,
+    pub cached: usize,
+    pub errors: usize,
+    pub duration_ms: u128,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClassifyProgress {
+    pub run_id: i64,
+    pub scope: String,
+    pub phase: String,
+    pub processed: usize,
+    pub total: usize,
+    pub updated: usize,
+    pub missed: usize,
+    pub errors: usize,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClassifyRun {
+    pub id: i64,
+    pub scope: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub status: String,
+    pub stats: ClassifyStats,
+    pub error: Option<String>,
+}
+
+impl ClassifyRun {
+    pub fn finished_label(&self) -> String {
+        self.finished_at.clone().unwrap_or_else(|| "-".to_string())
+    }
+
+    pub fn error_label(&self) -> String {
+        self.error.clone().unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassifyCandidate {
+    pub id: i64,
+    pub title: String,
+    pub authors: String,
+    pub publisher: String,
+    pub isbn: String,
+    pub clc_code: String,
+    pub clc_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BookMetadata {
     pub title: String,
     pub authors: String,

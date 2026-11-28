@@ -1438,6 +1438,7 @@ dependencies = [
  "percent-encoding",
  "quick-xml",
  "rand 0.8.8",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",

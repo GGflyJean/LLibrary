@@ -224,7 +224,7 @@ fn parse_epub_archive<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> R
     let opf_path = parse_container(&container)?;
     let opf =
         read_zip_entry(archive, &opf_path).with_context(|| format!("EPUB 缺少 OPF: {opf_path}"))?;
-    let parsed = parse_opf(&opf)?;
+    let mut parsed = parse_opf(&opf)?;
 
     let mut cover = None;
     let base = Path::new(&opf_path)
@@ -242,11 +242,169 @@ fn parse_epub_archive<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> R
         }
     }
 
+    if parsed.metadata.isbn.is_empty() {
+        if let Some(isbn) = find_isbn_in_epub(archive) {
+            parsed.metadata.isbn = isbn;
+        }
+    }
+
     Ok(Extracted {
         metadata: parsed.metadata,
         cover,
         page_count: 0,
     })
+}
+
+fn find_isbn_in_epub<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> Option<String> {
+    const MAX_FILES: usize = 40;
+    const MAX_BYTES: usize = 6 * 1024 * 1024;
+    const MAX_FILE_SIZE: u64 = 2 * 1024 * 1024;
+
+    let mut candidates: Vec<(u8, String)> = Vec::new();
+    for index in 0..archive.len() {
+        let entry = match archive.by_index(index) {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().to_string();
+        let extension = name
+            .rsplit('/')
+            .next()
+            .and_then(|part| part.rsplit_once('.'))
+            .map(|(_, extension)| extension.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(extension.as_str(), "xhtml" | "html" | "htm") {
+            continue;
+        }
+        if entry.size() == 0 || entry.size() > MAX_FILE_SIZE {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        let priority = if lower.contains("copyright")
+            || lower.contains("cip")
+            || lower.contains("colophon")
+            || lower.contains("版权")
+        {
+            0
+        } else {
+            1
+        };
+        candidates.push((priority, name));
+        if candidates.len() >= MAX_FILES {
+            break;
+        }
+    }
+    candidates.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+
+    let mut scanned = 0usize;
+    for (_, name) in candidates {
+        let data = match read_zip_entry(archive, &name) {
+            Ok(data) => data,
+            Err(_) => continue,
+        };
+        scanned += data.len();
+        let text = decode_xml(&data);
+        if let Some(isbn) = find_isbn_in_text(&text) {
+            return Some(isbn);
+        }
+        if scanned >= MAX_BYTES {
+            break;
+        }
+    }
+    None
+}
+
+fn find_isbn_in_text(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(offset) = lower[from..].find("isbn") {
+        let start = from + offset;
+        let mut end = (start + 64).min(text.len());
+        while end > start && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if let Some(isbn) = extract_isbn_candidate(&text[start..end]) {
+            return Some(isbn);
+        }
+        from = start + 4;
+    }
+    None
+}
+
+fn extract_isbn_candidate(fragment: &str) -> Option<String> {
+    let mut digits = String::new();
+    for character in fragment.chars() {
+        if character.is_ascii_digit() || matches!(character, 'x' | 'X') {
+            digits.push(character.to_ascii_uppercase());
+            if digits.len() > 20 {
+                digits.clear();
+            }
+        } else if matches!(
+            character,
+            '-' | '\u{2010}'..='\u{2015}' | '\u{FF0D}' | ' ' | '\t' | '\r' | '\n'
+        ) {
+            if digits.is_empty() {
+                continue;
+            }
+            if let Some(isbn) = isbn_candidate(&digits) {
+                return Some(isbn);
+            }
+        } else {
+            if let Some(isbn) = isbn_candidate(&digits) {
+                return Some(isbn);
+            }
+            digits.clear();
+        }
+    }
+    isbn_candidate(&digits)
+}
+
+fn isbn_candidate(digits: &str) -> Option<String> {
+    let candidate = match digits.len() {
+        10 if digits[..9]
+            .chars()
+            .all(|character| character.is_ascii_digit())
+            && matches!(digits.chars().last(), Some('0'..='9' | 'X')) =>
+        {
+            digits.to_string()
+        }
+        13 if digits.chars().all(|character| character.is_ascii_digit()) => digits.to_string(),
+        _ => return None,
+    };
+    isbn_checksum_valid(&candidate).then_some(candidate)
+}
+
+fn isbn_checksum_valid(value: &str) -> bool {
+    match value.len() {
+        10 => {
+            let mut sum = 0i32;
+            for (index, character) in value.chars().enumerate() {
+                let digit = if character == 'X' {
+                    10
+                } else if let Some(digit) = character.to_digit(10) {
+                    digit as i32
+                } else {
+                    return false;
+                };
+                sum += digit * (10 - index as i32);
+            }
+            sum % 11 == 0
+        }
+        13 => {
+            let mut sum = 0i32;
+            for (index, character) in value.chars().enumerate() {
+                let Some(digit) = character.to_digit(10) else {
+                    return false;
+                };
+                sum += digit as i32 * if index % 2 == 0 { 1 } else { 3 };
+            }
+            sum % 10 == 0
+        }
+        _ => false,
+    }
 }
 
 fn read_zip_entry<R: Read + std::io::Seek>(
@@ -896,6 +1054,44 @@ mod tests {
         output
     }
 
+    fn make_epub_with_isbn_in_cip(isbn: &str) -> Vec<u8> {
+        let cursor = Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(cursor);
+        let options = SimpleFileOptions::default();
+        zip.start_file("META-INF/container.xml", options).unwrap();
+        zip.write_all(
+            br#"<?xml version="1.0"?>
+<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#,
+        )
+        .unwrap();
+        zip.start_file("OEBPS/content.opf", options).unwrap();
+        let opf = r#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>无 OPF ISBN 的书</dc:title>
+    <dc:creator>作者</dc:creator>
+    <dc:identifier>urn:uuid:7e2fde6f-0000-0000-0000-000000000000</dc:identifier>
+  </metadata>
+  <manifest>
+    <item id="cip" href="copyright.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="cip"/></spine>
+</package>"#;
+        zip.write_all(opf.as_bytes()).unwrap();
+        zip.start_file("OEBPS/copyright.xhtml", options).unwrap();
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+<p>图书在版编目（CIP）数据</p>
+<p>ISBN {isbn}</p>
+</body></html>"#
+        );
+        zip.write_all(xhtml.as_bytes()).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
     #[test]
     fn parses_epub_metadata_and_cover() {
         let bytes = make_epub("书名", "作者甲; 作者乙", "测试出版社", "9787000000000");
@@ -906,6 +1102,26 @@ mod tests {
         assert_eq!(extracted.metadata.isbn, "9787000000000");
         assert_eq!(extracted.metadata.language, "zh");
         assert!(extracted.cover.is_some());
+    }
+
+    #[test]
+    fn extracts_isbn_from_epub_cip_page_when_opf_missing() {
+        let bytes = make_epub_with_isbn_in_cip("978-7-5598-3817-9");
+        let extracted = parse_epub(&bytes).expect("epub");
+        assert_eq!(extracted.metadata.isbn, "9787559838179");
+    }
+
+    #[test]
+    fn extracts_isbn_candidates_from_text() {
+        assert_eq!(
+            find_isbn_in_text("ISBN 978-7-5598-3817-9"),
+            Some("9787559838179".to_string())
+        );
+        assert_eq!(
+            find_isbn_in_text("书号 ISBN：978 7 5598 3817 9 定价"),
+            Some("9787559838179".to_string())
+        );
+        assert_eq!(find_isbn_in_text("没有书号"), None);
     }
 
     #[test]

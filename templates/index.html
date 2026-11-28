@@ -84,12 +84,25 @@
       <summary><span class="clc-code">{{ top.code }}</span> {{ top.label }} <span class="muted">({{ top.count }})</span></summary>
       {% for group in top.children %}
       <details class="clc-level2"
-               hx-get="/category/{{ group.code }}?publisher={{ publisher|urlencode }}&format={{ format|urlencode }}&source={{ source_id }}&view={{ view_mode }}"
+               {% if group.children.is_empty() %}hx-get="/category/{{ group.code }}?publisher={{ publisher|urlencode }}&format={{ format|urlencode }}&source={{ source_id }}&view={{ view_mode }}"
                hx-trigger="toggle once"
                hx-target="find .category-works"
-               hx-swap="innerHTML">
+               hx-swap="innerHTML"{% endif %}>
         <summary><span class="clc-code">{{ group.code }}</span> {{ group.label }} <span class="muted">({{ group.count }})</span></summary>
+        {% if group.children.is_empty() %}
         <div class="category-works"><p class="muted category-loading">展开后加载作品…</p></div>
+        {% else %}
+          {% for child in group.children %}
+          <details class="clc-level3"
+                   hx-get="/category/{{ child.code }}?publisher={{ publisher|urlencode }}&format={{ format|urlencode }}&source={{ source_id }}&view={{ view_mode }}"
+                   hx-trigger="toggle once"
+                   hx-target="find .category-works"
+                   hx-swap="innerHTML">
+            <summary><span class="clc-code">{{ child.code }}</span> {{ child.label }} <span class="muted">({{ child.count }})</span></summary>
+            <div class="category-works"><p class="muted category-loading">展开后加载作品…</p></div>
+          </details>
+          {% endfor %}
+        {% endif %}
       </details>
       {% endfor %}
     </details>

@@ -9,6 +9,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 use llibrary::auth::{self, Auth};
+use llibrary::classifier::{Classifier, ClassifierHandle};
 use llibrary::config::Config;
 use llibrary::covers::CoverStore;
 use llibrary::db::Db;
@@ -95,11 +96,14 @@ async fn scan_search_detail_opds_range() -> Result<()> {
     };
     let auth = Arc::new(Auth::new("reader", password_hash));
     let handle = ScannerHandle::spawn(Scanner::new(db.clone(), covers.clone(), None));
+    let classifier =
+        ClassifierHandle::spawn(Classifier::new(db.clone(), Vec::new()).expect("classifier"));
     let state = AppState {
         config: Arc::new(config),
         db,
         auth,
         scanner: handle,
+        classifier,
         covers,
         static_dir: PathBuf::from("static"),
     };

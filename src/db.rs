@@ -7,8 +7,9 @@ use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
 use crate::models::{
-    BookMetadata, Bookmark, FileRecord, ReadingProgress, ScanRun, ScanStats, SourceKind,
-    SourceRecord, WorkDetail, WorkFilter, WorkSummary,
+    BookMetadata, Bookmark, ClassifyCandidate, ClassifyRun, ClassifyStats, FileRecord,
+    ReadingProgress, ScanRun, ScanStats, SourceKind, SourceRecord, WorkDetail, WorkFilter,
+    WorkSummary,
 };
 
 #[derive(Debug, Clone)]
@@ -92,6 +93,25 @@ impl Db {
                 status TEXT NOT NULL,
                 stats_json TEXT NOT NULL DEFAULT '{}',
                 error TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS classify_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                status TEXT NOT NULL,
+                stats_json TEXT NOT NULL DEFAULT '{}',
+                error TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS opac_cache (
+                isbn TEXT NOT NULL,
+                source TEXT NOT NULL,
+                clc_code TEXT NOT NULL,
+                clc_label TEXT NOT NULL DEFAULT '',
+                fetched_at TEXT NOT NULL,
+                PRIMARY KEY (isbn, source)
             );
 
             CREATE TABLE IF NOT EXISTS works (
@@ -372,6 +392,130 @@ impl Db {
             )
             .optional()?;
         Ok(row)
+    }
+
+    pub fn start_classify_run(&self, scope: &str) -> Result<i64> {
+        let conn = self.connection()?;
+        conn.execute(
+            "INSERT INTO classify_runs (scope, started_at, status, stats_json) VALUES (?1, ?2, 'running', '{}')",
+            params![scope, now()],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn finish_classify_run(
+        &self,
+        run_id: i64,
+        status: &str,
+        stats: &ClassifyStats,
+        error: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.connection()?;
+        let stats_json = serde_json::to_string(stats)?;
+        conn.execute(
+            "UPDATE classify_runs SET finished_at = ?1, status = ?2, stats_json = ?3, error = ?4 WHERE id = ?5",
+            params![now(), status, stats_json, error, run_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_classify_run(&self, id: i64) -> Result<Option<ClassifyRun>> {
+        let conn = self.connection()?;
+        let row = conn
+            .query_row(
+                "SELECT id, scope, started_at, finished_at, status, stats_json, error
+                 FROM classify_runs WHERE id = ?1",
+                params![id],
+                classify_run_from_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn latest_classify_runs(&self, limit: i64) -> Result<Vec<ClassifyRun>> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, scope, started_at, finished_at, status, stats_json, error
+             FROM classify_runs ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], classify_run_from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn classify_candidates(&self, scope: &str, limit: i64) -> Result<Vec<ClassifyCandidate>> {
+        let conn = self.connection()?;
+        let where_scope = if scope == "missing" {
+            "AND (clc_code = '' OR clc_code = ?)"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT id, title, authors, publisher, isbn, clc_code, clc_label
+             FROM works
+             WHERE isbn <> '' AND clc_manual = 0 {where_scope}
+             ORDER BY id
+             LIMIT ?"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = if scope == "missing" {
+            stmt.query_map(
+                params![crate::clc::UNCLASSIFIED_CODE, limit],
+                classify_candidate_from_row,
+            )?
+        } else {
+            stmt.query_map(params![limit], classify_candidate_from_row)?
+        };
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_opac_hit(&self, isbn: &str, source: &str) -> Result<Option<(String, String)>> {
+        let conn = self.connection()?;
+        let row = conn
+            .query_row(
+                "SELECT clc_code, clc_label FROM opac_cache WHERE isbn = ?1 AND source = ?2",
+                params![isbn, source],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn save_opac_hit(
+        &self,
+        isbn: &str,
+        source: &str,
+        clc_code: &str,
+        clc_label: &str,
+    ) -> Result<()> {
+        let conn = self.connection()?;
+        conn.execute(
+            "INSERT INTO opac_cache (isbn, source, clc_code, clc_label, fetched_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(isbn, source) DO UPDATE SET
+                clc_code = excluded.clc_code,
+                clc_label = excluded.clc_label,
+                fetched_at = excluded.fetched_at",
+            params![isbn, source, clc_code, clc_label, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_work_clc_auto(&self, id: i64, code: &str, label: &str) -> Result<bool> {
+        let conn = self.connection()?;
+        let changed = conn.execute(
+            "UPDATE works SET clc_code = ?1, clc_label = ?2, updated_at = ?3
+             WHERE id = ?4 AND clc_manual = 0",
+            params![code, label, now(), id],
+        )?;
+        Ok(changed > 0)
     }
 
     pub fn find_file(&self, source_id: i64, rel_path: &str) -> Result<Option<FileRecord>> {
@@ -671,6 +815,15 @@ impl Db {
             |row| row.get(0),
         )?;
         Ok(count > 0)
+    }
+
+    pub fn update_work_isbn(&self, id: i64, isbn: &str) -> Result<bool> {
+        let conn = self.connection()?;
+        let changed = conn.execute(
+            "UPDATE works SET isbn = ?1, updated_at = ?2 WHERE id = ?3",
+            params![isbn, now(), id],
+        )?;
+        Ok(changed > 0)
     }
 
     pub fn set_work_cover(&self, id: i64, cover_path: &str) -> Result<()> {
@@ -1027,6 +1180,32 @@ fn scan_run_from_row(row: &Row<'_>) -> rusqlite::Result<ScanRun> {
     })
 }
 
+fn classify_run_from_row(row: &Row<'_>) -> rusqlite::Result<ClassifyRun> {
+    let stats_json: String = row.get(5)?;
+    let stats = serde_json::from_str(&stats_json).unwrap_or_default();
+    Ok(ClassifyRun {
+        id: row.get(0)?,
+        scope: row.get(1)?,
+        started_at: row.get(2)?,
+        finished_at: row.get(3)?,
+        status: row.get(4)?,
+        stats,
+        error: row.get(6)?,
+    })
+}
+
+fn classify_candidate_from_row(row: &Row<'_>) -> rusqlite::Result<ClassifyCandidate> {
+    Ok(ClassifyCandidate {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        authors: row.get(2)?,
+        publisher: row.get(3)?,
+        isbn: row.get(4)?,
+        clc_code: row.get(5)?,
+        clc_label: row.get(6)?,
+    })
+}
+
 fn file_from_row(row: &Row<'_>) -> rusqlite::Result<FileRecord> {
     Ok(FileRecord {
         id: row.get(0)?,
@@ -1114,10 +1293,12 @@ fn build_work_where(filter: &WorkFilter) -> (String, Vec<Value>) {
     if let Some(code) = &filter.clc_code {
         if code == crate::clc::UNCLASSIFIED_CODE {
             clauses.push("(w.clc_code = ? OR w.clc_code = '')".to_string());
+            values.push(Value::Text(code.clone()));
         } else {
-            clauses.push("w.clc_code = ?".to_string());
+            clauses.push("(w.clc_code = ? OR w.clc_code LIKE ?)".to_string());
+            values.push(Value::Text(code.clone()));
+            values.push(Value::Text(format!("{code}%")));
         }
-        values.push(Value::Text(code.clone()));
     }
     let sql = if clauses.is_empty() {
         String::new()

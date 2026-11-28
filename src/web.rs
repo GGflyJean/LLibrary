@@ -20,14 +20,16 @@ use tower_http::services::ServeDir;
 use url::Url;
 
 use crate::auth::{self, Auth, SESSION_COOKIE};
+use crate::classifier::{ClassifierHandle, ClassifyScope};
 use crate::config::Config;
 use crate::covers::CoverStore;
 use crate::crypto::SecretBox;
 use crate::db::Db;
 use crate::models::{
-    FileRecord, ScanProgress, ScanRun, SourceConfig, SourceKind, SourceOption, WebDavCredentials,
-    WorkFilter, WorkSummary,
+    ClassifyProgress, ClassifyRun, FileRecord, ScanProgress, ScanRun, SourceConfig, SourceKind,
+    SourceOption, WebDavCredentials, WorkFilter, WorkSummary,
 };
+use crate::opac::OpacSource;
 use crate::scanner::ScannerHandle;
 use crate::sources::SourceBackend;
 
@@ -41,6 +43,7 @@ pub struct AppState {
     pub db: Db,
     pub auth: Arc<Auth>,
     pub scanner: ScannerHandle,
+    pub classifier: ClassifierHandle,
     pub covers: CoverStore,
     pub static_dir: PathBuf,
 }
@@ -95,6 +98,7 @@ struct DetailTemplate {
     cover_url: String,
     clc_groups: Vec<ClcGroup>,
     clc_unclassified_selected: bool,
+    isbn_status: String,
 }
 
 #[derive(Template)]
@@ -163,6 +167,67 @@ impl ScansTemplate {
     }
 }
 
+#[derive(Template)]
+#[template(path = "classify.html")]
+struct ClassifyTemplate {
+    running: bool,
+    progress: Option<ClassifyProgress>,
+    runs: Vec<ClassifyRun>,
+    sources: Vec<OpacSource>,
+}
+
+impl ClassifyTemplate {
+    fn progress_source(&self) -> &str {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.source.as_str())
+            .filter(|value| !value.is_empty())
+            .unwrap_or("等待 OPAC 响应")
+    }
+
+    fn progress_processed(&self) -> usize {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.processed)
+            .unwrap_or(0)
+    }
+
+    fn progress_total(&self) -> usize {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.total)
+            .unwrap_or(0)
+    }
+
+    fn progress_updated(&self) -> usize {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.updated)
+            .unwrap_or(0)
+    }
+
+    fn progress_missed(&self) -> usize {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.missed)
+            .unwrap_or(0)
+    }
+
+    fn progress_errors(&self) -> usize {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.errors)
+            .unwrap_or(0)
+    }
+
+    fn progress_scope(&self) -> &str {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.scope.as_str())
+            .unwrap_or("")
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ClcOption {
     code: String,
@@ -181,6 +246,7 @@ struct ClcWorkGroup {
     code: String,
     label: String,
     count: usize,
+    children: Vec<ClcWorkGroup>,
 }
 
 #[derive(Debug, Clone)]
@@ -270,6 +336,22 @@ struct LoginForm {
 #[derive(Debug, Deserialize)]
 struct ClassifyForm {
     clc_code: String,
+    clc_custom: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IsbnForm {
+    isbn: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ClassifyRequest {
+    scope: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DetailQuery {
+    isbn: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -296,6 +378,7 @@ pub fn router(state: AppState) -> Router {
         .route("/category/{code}", get(category_works))
         .route("/works/{id}", get(detail))
         .route("/works/{id}/classify", post(classify_work))
+        .route("/works/{id}/isbn", post(update_isbn))
         .route("/read/{id}", get(read_file))
         .route("/files/{id}", get(file))
         .route("/files/{id}/book.epub", get(file))
@@ -311,6 +394,7 @@ pub fn router(state: AppState) -> Router {
         .route("/scans", get(scans_page))
         .route("/scan", post(scan_now))
         .route("/rebuild", post(rebuild_all))
+        .route("/classify", get(classify_page).post(classify_now))
         .route("/sources", get(sources_page).post(add_source))
         .route("/sources/{id}/delete", post(delete_source))
         .route("/sources/{id}/scan", post(scan_source))
@@ -319,6 +403,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scans", get(api_scans))
         .route("/api/scans/current", get(api_scan_current))
         .route("/api/scans/{id}", get(api_scan))
+        .route("/api/classify/current", get(api_classify_current))
+        .route("/api/classify/runs", get(api_classify_runs))
         .route(
             "/api/progress/{work_id}",
             get(get_progress).post(save_progress),
@@ -513,6 +599,7 @@ async fn detail(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<i64>,
+    Query(query): Query<DetailQuery>,
 ) -> Response {
     if let Some(response) = require_web(&state, &headers) {
         return response;
@@ -524,16 +611,61 @@ async fn detail(
             let cover_url = detail.work.cover_url().to_string();
             let clc_unclassified_selected = detail.work.clc_is_unclassified();
             let clc_groups = build_clc_options(&detail.work.clc_code);
+            let isbn_status = query.isbn.unwrap_or_default();
             render(DetailTemplate {
                 work: detail.work,
                 files: detail.files,
                 cover_url,
                 clc_groups,
                 clc_unclassified_selected,
+                isbn_status,
             })
         }
         Ok(None) => not_found(),
         Err(error) => internal(error),
+    }
+}
+
+async fn update_isbn(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Form(form): Form<IsbnForm>,
+) -> Response {
+    if let Some(response) = require_web(&state, &headers) {
+        return response;
+    }
+    let Some(isbn) = normalize_isbn_input(&form.isbn) else {
+        return Redirect::to(&format!("/works/{id}?isbn=invalid")).into_response();
+    };
+    let db = state.db.clone();
+    match blocking(move || db.update_work_isbn(id, &isbn)).await {
+        Ok(true) => Redirect::to(&format!("/works/{id}?isbn=saved")).into_response(),
+        Ok(false) => not_found(),
+        Err(error) => internal(error),
+    }
+}
+
+fn normalize_isbn_input(value: &str) -> Option<String> {
+    let normalized: String = value
+        .chars()
+        .filter(|character| character.is_ascii_digit() || matches!(character, 'x' | 'X'))
+        .map(|character| character.to_ascii_uppercase())
+        .collect();
+    match normalized.len() {
+        10 if normalized[..9]
+            .chars()
+            .all(|character| character.is_ascii_digit()) =>
+        {
+            Some(normalized)
+        }
+        13 if normalized
+            .chars()
+            .all(|character| character.is_ascii_digit()) =>
+        {
+            Some(normalized)
+        }
+        _ => None,
     }
 }
 
@@ -546,16 +678,31 @@ async fn classify_work(
     if let Some(response) = require_web(&state, &headers) {
         return response;
     }
-    let code = form.clc_code.trim().to_string();
-    let (code, label) = if code.is_empty() || code == crate::clc::UNCLASSIFIED_CODE {
-        (
-            crate::clc::UNCLASSIFIED_CODE.to_string(),
-            "未分类".to_string(),
-        )
+    let custom = form
+        .clc_custom
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let (code, label) = if let Some(custom) = custom {
+        match crate::clc::normalize_code(custom) {
+            Some(code) => {
+                let label = crate::clc::label_for_code(&code);
+                (code, label)
+            }
+            None => return (StatusCode::BAD_REQUEST, "分类号格式不正确").into_response(),
+        }
     } else {
-        match crate::clc::level2_label(&code) {
-            Some(label) => (code, label.to_string()),
-            None => return (StatusCode::BAD_REQUEST, "未知分类号").into_response(),
+        let code = form.clc_code.trim().to_string();
+        if code.is_empty() || code == crate::clc::UNCLASSIFIED_CODE {
+            (
+                crate::clc::UNCLASSIFIED_CODE.to_string(),
+                "未分类".to_string(),
+            )
+        } else {
+            match crate::clc::level2_label(&code) {
+                Some(label) => (code, label.to_string()),
+                None => return (StatusCode::BAD_REQUEST, "未知分类号").into_response(),
+            }
         }
     };
     let db = state.db.clone();
@@ -1178,6 +1325,43 @@ async fn rebuild_all(State(state): State<AppState>, headers: HeaderMap) -> Respo
     }
 }
 
+async fn classify_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(response) = require_web(&state, &headers) {
+        return response;
+    }
+    let db = state.db.clone();
+    let runs = match blocking(move || db.latest_classify_runs(20)).await {
+        Ok(runs) => runs,
+        Err(error) => return internal(error),
+    };
+    let progress = state.classifier.progress();
+    render(ClassifyTemplate {
+        running: progress.is_some(),
+        progress,
+        runs,
+        sources: state.classifier.sources(),
+    })
+}
+
+async fn classify_now(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<ClassifyRequest>,
+) -> Response {
+    if let Some(response) = require_api(&state, &headers) {
+        return response;
+    }
+    let scope = form
+        .scope
+        .as_deref()
+        .and_then(ClassifyScope::parse)
+        .unwrap_or(ClassifyScope::Missing);
+    match state.classifier.enqueue(scope).await {
+        Ok(()) => Redirect::to("/classify").into_response(),
+        Err(error) => internal(error),
+    }
+}
+
 async fn sources_page(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1437,6 +1621,24 @@ async fn api_scan(
     }
 }
 
+async fn api_classify_current(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(response) = require_api(&state, &headers) {
+        return response;
+    }
+    Json(state.classifier.progress()).into_response()
+}
+
+async fn api_classify_runs(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(response) = require_api(&state, &headers) {
+        return response;
+    }
+    let db = state.db.clone();
+    match blocking(move || db.latest_classify_runs(50)).await {
+        Ok(runs) => Json(runs).into_response(),
+        Err(error) => internal(error),
+    }
+}
+
 async fn get_progress(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1519,10 +1721,8 @@ async fn add_bookmark(
     let locator = input.locator;
     let percent = input.percent;
     let file_id = input.file_id;
-    match blocking(move || {
-        db.insert_bookmark(work_id, &name, file_id, &format, &locator, percent)
-    })
-    .await
+    match blocking(move || db.insert_bookmark(work_id, &name, file_id, &format, &locator, percent))
+        .await
     {
         Ok(Some(bookmark)) => (StatusCode::CREATED, Json(bookmark)).into_response(),
         Ok(None) => (StatusCode::CONFLICT, "每本书最多 10 张书签").into_response(),
@@ -1701,45 +1901,84 @@ fn opds_response(xml: String, kind: &str) -> Response {
 }
 
 fn build_clc_tree(works: Vec<WorkSummary>) -> Vec<ClcTopGroup> {
-    let mut map: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    type FullCode = BTreeMap<String, (String, usize)>;
+    let mut map: BTreeMap<String, BTreeMap<String, FullCode>> = BTreeMap::new();
     for work in works {
-        let raw = work.clc_code.trim();
-        let (top_key, level2_key) = if raw.is_empty() || raw == crate::clc::UNCLASSIFIED_CODE {
-            ("~".to_string(), "~".to_string())
-        } else {
-            let top = raw.chars().next().unwrap_or('~').to_string();
-            (top, raw.to_string())
-        };
-        *map.entry(top_key)
+        let raw = work.clc_code.trim().to_ascii_uppercase();
+        let label = work.clc_label.trim().to_string();
+        if raw.is_empty() || raw == crate::clc::UNCLASSIFIED_CODE {
+            let entry = map
+                .entry("~".to_string())
+                .or_default()
+                .entry("~".to_string())
+                .or_default()
+                .entry("~".to_string())
+                .or_insert_with(|| ("未分类".to_string(), 0));
+            entry.1 += 1;
+            continue;
+        }
+        let top = raw.chars().next().unwrap_or('~').to_string();
+        let level2 = crate::clc::level2_code(&raw);
+        let entry = map
+            .entry(top)
             .or_default()
-            .entry(level2_key)
-            .or_default() += 1;
+            .entry(level2)
+            .or_default()
+            .entry(raw)
+            .or_insert_with(|| (String::new(), 0));
+        if entry.0.is_empty() && !label.is_empty() {
+            entry.0 = label;
+        }
+        entry.1 += 1;
     }
 
     let mut groups = Vec::new();
-    for (top_key, children_map) in map {
+    for (top_key, level2_map) in map {
         let label = if top_key == "~" {
             "未分类".to_string()
         } else {
             crate::clc::level1_label(&top_key).to_string()
         };
         let mut children = Vec::new();
-        for (code, count) in children_map {
-            let label = if code == "~" {
-                "未分类".to_string()
+        for (level2_key, full_map) in level2_map {
+            if level2_key == "~" {
+                let count = full_map.values().map(|(_, count)| *count).sum();
+                children.push(ClcWorkGroup {
+                    code: crate::clc::UNCLASSIFIED_CODE.to_string(),
+                    label: "未分类".to_string(),
+                    count,
+                    children: Vec::new(),
+                });
+                continue;
+            }
+            let mut level3 = Vec::new();
+            let mut count = 0;
+            for (full_code, (full_label, full_count)) in full_map {
+                count += full_count;
+                level3.push(ClcWorkGroup {
+                    code: full_code.clone(),
+                    label: if full_label.is_empty() {
+                        full_code
+                    } else {
+                        full_label
+                    },
+                    count: full_count,
+                    children: Vec::new(),
+                });
+            }
+            let level2_label = crate::clc::level2_label(&level2_key)
+                .unwrap_or(level2_key.as_str())
+                .to_string();
+            let level3 = if level3.len() == 1 && level3[0].code == level2_key {
+                Vec::new()
             } else {
-                crate::clc::level2_label(&code)
-                    .unwrap_or(code.as_str())
-                    .to_string()
+                level3
             };
             children.push(ClcWorkGroup {
-                code: if code == "~" {
-                    crate::clc::UNCLASSIFIED_CODE.to_string()
-                } else {
-                    code
-                },
-                label,
+                code: level2_key,
+                label: level2_label,
                 count,
+                children: level3,
             });
         }
         let count = children.iter().map(|group| group.count).sum();
@@ -1779,6 +2018,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::classifier::Classifier;
     use crate::db::NewFile;
     use crate::models::BookMetadata;
     use crate::scanner::Scanner;
@@ -1877,11 +2117,14 @@ mod tests {
         };
         let auth = Arc::new(Auth::new("reader", password_hash));
         let scanner = ScannerHandle::spawn(Scanner::new(db.clone(), covers.clone(), None));
+        let classifier =
+            ClassifierHandle::spawn(Classifier::new(db.clone(), Vec::new()).expect("classifier"));
         let state = AppState {
             config: Arc::new(config),
             db,
             auth,
             scanner,
+            classifier,
             covers,
             static_dir: PathBuf::from("static"),
         };
@@ -2322,14 +2565,29 @@ mod tests {
             )
             .unwrap();
         db.set_work_clc(other, "K2", "中国史").unwrap();
+        let deep = db
+            .insert_work(
+                "clc-i247",
+                &BookMetadata {
+                    title: "深层分类小说".to_string(),
+                    authors: "作者".to_string(),
+                    publisher: "人民文学出版社".to_string(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        db.set_work_clc(deep, "I247.5", "长篇小说").unwrap();
         let app = router(state);
 
         let response = app.clone().oneshot(request("/", true)).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body = body_text(response).await;
         assert!(body.contains("clc-level1"));
+        assert!(body.contains("clc-level3"));
         assert!(body.contains("中国文学"));
         assert!(body.contains("中国史"));
+        assert!(body.contains("I247.5"));
         assert!(body.contains("category/I2"));
         assert!(body.contains("category/K2"));
 
@@ -2339,7 +2597,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(body_text(response).await.contains("论语译注"));
+        let body = body_text(response).await;
+        assert!(body.contains("论语译注"));
+        assert!(body.contains("深层分类小说"));
+
+        let response = app
+            .clone()
+            .oneshot(request("/category/I247.5", true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        assert!(body.contains("深层分类小说"));
+        assert!(!body.contains("论语译注"));
 
         let response = app
             .clone()
@@ -2366,7 +2636,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = body_text(response).await;
         assert!(body.contains("compact-view"));
-        assert!(body.contains("共 2 个作品"));
+        assert!(body.contains("共 3 个作品"));
         assert!(!body.contains("论语译注"));
         assert!(body.contains("clc-level1"));
         assert!(!body.contains("clc-level2\" open"));
@@ -2723,6 +2993,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manual_isbn_update_is_shown_on_detail() {
+        let (_dir, state, work, _file) = test_state();
+        let app = router(state);
+
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("isbn", "978-7-5598-3817-9")
+            .finish();
+        let response = app
+            .clone()
+            .oneshot(post_form(&format!("/works/{work}/isbn"), &form, true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+        let response = app
+            .clone()
+            .oneshot(request(&format!("/works/{work}"), true))
+            .await
+            .unwrap();
+        let body = body_text(response).await;
+        assert!(body.contains("9787559838179"));
+
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("isbn", "123")
+            .finish();
+        let response = app
+            .clone()
+            .oneshot(post_form(&format!("/works/{work}/isbn"), &form, true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+        let response = app
+            .clone()
+            .oneshot(request(&format!("/works/{work}?isbn=invalid"), true))
+            .await
+            .unwrap();
+        let body = body_text(response).await;
+        assert!(body.contains("10 或 13 位"));
+    }
+
+    #[tokio::test]
     async fn sources_page_and_management() {
         let (dir, state, work, _file) = test_state();
         let app = router(state.clone());
@@ -2861,5 +3173,48 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::SEE_OTHER);
         }
+    }
+
+    #[tokio::test]
+    async fn classify_page_and_api() {
+        let (_dir, state, _work, _file) = test_state();
+        let app = router(state);
+
+        let response = app
+            .clone()
+            .oneshot(request("/classify", true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        assert!(body.contains("按 ISBN 补全分类"));
+        assert!(body.contains("OPAC 源"));
+        assert!(body.contains("没有启用的 OPAC 源"));
+
+        let response = app
+            .clone()
+            .oneshot(request("/api/classify/current", true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_text(response).await, "null");
+
+        let response = app
+            .clone()
+            .oneshot(request("/api/classify/runs", true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_text(response).await, "[]");
+
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("scope", "missing")
+            .finish();
+        let response = app
+            .clone()
+            .oneshot(post_form("/classify", &form, true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
     }
 }

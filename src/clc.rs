@@ -1,4 +1,7 @@
+use std::sync::OnceLock;
+
 use anyhow::Result;
+use regex::Regex;
 
 use crate::db::Db;
 
@@ -717,6 +720,80 @@ pub fn level2_label(code: &str) -> Option<&'static str> {
         .map(|category| category.label)
 }
 
+pub fn normalize_code(value: &str) -> Option<String> {
+    let compact: String = value
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    let upper = compact.to_ascii_uppercase();
+    code_regex()
+        .captures(&upper)
+        .map(|captures| captures[0].to_string())
+}
+
+fn code_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^[A-Z]{1,2}[0-9]{1,4}(?:(?:\.|-)[0-9]+)?$").expect("中图法分类号正则")
+    })
+}
+
+pub fn level2_prefix(code: &str) -> Option<&'static str> {
+    let normalized = normalize_code(code)?;
+    CATEGORIES
+        .iter()
+        .filter(|category| normalized.starts_with(category.code))
+        .max_by_key(|category| category.code.len())
+        .map(|category| category.code)
+}
+
+pub fn level2_code(code: &str) -> String {
+    let Some(normalized) = normalize_code(code) else {
+        return UNCLASSIFIED_CODE.to_string();
+    };
+    if let Some(prefix) = level2_prefix(&normalized) {
+        return prefix.to_string();
+    }
+    let letters = normalized
+        .chars()
+        .take_while(|character| character.is_ascii_uppercase())
+        .count();
+    match letters {
+        2 => normalized[..2].to_string(),
+        1 if normalized.chars().count() > 1 => normalized.chars().take(2).collect(),
+        _ => normalized,
+    }
+}
+
+pub fn label_for_code(code: &str) -> String {
+    let Some(normalized) = normalize_code(code) else {
+        return String::new();
+    };
+    level2_label(&normalized)
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
+pub fn should_replace_code(current: &str, new: &str) -> bool {
+    let Some(new) = normalize_code(new) else {
+        return false;
+    };
+    let current = current.trim();
+    if current.is_empty() || current == UNCLASSIFIED_CODE {
+        return true;
+    }
+    let Some(current) = normalize_code(current) else {
+        return true;
+    };
+    if current == new {
+        return false;
+    }
+    if new.starts_with(&current) {
+        return true;
+    }
+    !current.starts_with(&new)
+}
+
 pub fn classify(
     title: &str,
     authors: &str,
@@ -839,5 +916,32 @@ mod tests {
         assert_eq!(level1_label("I2"), "文学");
         assert_eq!(level2_label("I2"), Some("中国文学"));
         assert_eq!(level2_label("K2"), Some("中国史"));
+    }
+
+    #[test]
+    fn normalizes_deep_classification_codes() {
+        assert_eq!(normalize_code(" i247.5 "), Some("I247.5".to_string()));
+        assert_eq!(normalize_code("A711"), Some("A711".to_string()));
+        assert_eq!(normalize_code("TP312.1"), Some("TP312.1".to_string()));
+        assert_eq!(normalize_code("978-7-5598-3817-9"), None);
+        assert_eq!(normalize_code("ISBN"), None);
+    }
+
+    #[test]
+    fn groups_deep_codes_to_level_two() {
+        assert_eq!(level2_code("I247.5"), "I2");
+        assert_eq!(level2_code("A711"), "A7");
+        assert_eq!(level2_code("B81"), "B81");
+        assert_eq!(level2_code("TP312"), "TP");
+    }
+
+    #[test]
+    fn keeps_deeper_codes_and_avoids_downgrade() {
+        assert!(should_replace_code("", "I247.5"));
+        assert!(should_replace_code("-", "I247.5"));
+        assert!(should_replace_code("I2", "I247.5"));
+        assert!(!should_replace_code("I247.5", "I2"));
+        assert!(!should_replace_code("I247.5", "I247.5"));
+        assert!(should_replace_code("I2", "K2"));
     }
 }

@@ -9,7 +9,25 @@
     <p class="authors">{{ work.authors_label() }}</p>
     <dl>
       <dt>出版社</dt><dd>{{ work.publisher_label() }}</dd>
-      <dt>ISBN</dt><dd>{{ work.isbn }}</dd>
+      <dt>版号 ISBN</dt>
+      <dd>
+        {% if work.isbn.is_empty() %}
+        <span class="muted">未知</span>
+        {% else %}
+        <span class="isbn-value">{{ work.isbn }}</span>
+        {% endif %}
+        <details class="isbn-editor" id="isbn" {% if work.isbn.is_empty() %}open{% endif %}>
+          <summary>{% if work.isbn.is_empty() %}补录 ISBN{% else %}修改 ISBN{% endif %}</summary>
+          <form method="post" action="/works/{{ work.id }}/isbn">
+            <input name="isbn" value="{{ work.isbn }}" inputmode="numeric" autocomplete="off"
+                   maxlength="20" placeholder="9787559838179">
+            <button type="submit">保存</button>
+          </form>
+          <small class="muted">可输入带连字符的 ISBN，保存时会去掉连字符。</small>
+        </details>
+        {% if isbn_status == "saved" %}<p class="form-note ok">ISBN 已保存。</p>{% endif %}
+        {% if isbn_status == "invalid" %}<p class="form-note error">ISBN 需为 10 或 13 位数字。</p>{% endif %}
+      </dd>
       <dt>语言</dt><dd>{{ work.language }}</dd>
       <dt>出版日期</dt><dd>{{ work.pub_date }}</dd>
       <dt>中图法</dt>
@@ -29,9 +47,10 @@
               </optgroup>
               {% endfor %}
             </select>
+            <input name="clc_custom" placeholder="或输入完整分类号，如 I247.5" autocomplete="off">
             <button type="submit">保存分类</button>
           </form>
-          <small class="muted">手工分类不会被自动分类或“重新分类全部作品”覆盖。</small>
+          <small class="muted">填写完整分类号时优先使用它；手工分类不会被自动分类、OPAC 补全或“重新分类全部作品”覆盖。</small>
         </details>
       </dd>
     </dl>

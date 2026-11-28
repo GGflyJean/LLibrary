@@ -6,12 +6,14 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 use llibrary::auth::{self, Auth};
+use llibrary::classifier::{Classifier, ClassifierHandle, ClassifyScope};
 use llibrary::clc;
 use llibrary::config::Config;
 use llibrary::covers::CoverStore;
 use llibrary::crypto::SecretBox;
 use llibrary::db::Db;
 use llibrary::models::{SourceKind, WebDavCredentials};
+use llibrary::opac;
 use llibrary::scanner::{spawn_cron, spawn_source_cron, Scanner, ScannerHandle};
 use llibrary::web::{self, AppState};
 
@@ -48,6 +50,11 @@ enum Command {
     },
     /// 重新分类全部作品
     Reclassify,
+    /// 按 ISBN 从 OPAC 补全/细化中图法分类
+    Classify {
+        #[arg(long, default_value = "missing", value_parser = ["missing", "all"])]
+        scope: String,
+    },
     /// 生成 Argon2 密码哈希
     HashPassword { password: String },
 }
@@ -90,6 +97,7 @@ async fn main() -> Result<()> {
         Command::Rebuild { source } => rebuild(source).await,
         Command::Sources { command } => sources(command).await,
         Command::Reclassify => reclassify().await,
+        Command::Classify { scope } => classify(scope).await,
         Command::HashPassword { password } => {
             println!("{}", auth::hash_password(&password)?);
             Ok(())
@@ -131,12 +139,15 @@ async fn serve() -> Result<()> {
             }
         }
     }
+    let classifier = Classifier::new(db.clone(), opac::load_sources())?;
+    let classifier_handle = ClassifierHandle::spawn(classifier);
     let db_for_classification = db.clone();
     let state = AppState {
         config: Arc::new(config.clone()),
         db,
         auth,
         scanner: scanner_handle,
+        classifier: classifier_handle,
         covers,
         static_dir: PathBuf::from("static"),
     };
@@ -219,6 +230,18 @@ async fn reclassify() -> Result<()> {
     let reset = db.reset_clc()?;
     let classified = clc::classify_unclassified(&db)?;
     println!("已重置 {reset} 个作品，重新分类 {classified} 个作品");
+    Ok(())
+}
+
+async fn classify(scope: String) -> Result<()> {
+    init_tracing();
+    let config = Config::from_env()?;
+    config.ensure_dirs()?;
+    let db = Db::open(&config.db_path)?;
+    let scope = ClassifyScope::parse(&scope).context("未知分类范围")?;
+    let classifier = Classifier::new(db, opac::load_sources())?;
+    let run = classifier.run(scope).await?;
+    println!("{}", serde_json::to_string_pretty(&run)?);
     Ok(())
 }
 

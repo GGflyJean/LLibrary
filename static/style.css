@@ -230,6 +230,18 @@ td.actions a, td.actions button { margin-right: 0.5rem; }
   font-weight: 500;
 }
 .clc-level2 .grid { padding: 0.8rem; }
+.clc-level3 {
+  margin: 0.35rem 0.7rem 0.6rem;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+}
+.clc-level3 > summary {
+  cursor: pointer;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.95rem;
+}
+.clc-level3 .grid { padding: 0.7rem; }
 .category-loading { padding: 0.8rem; margin: 0; }
 .clc-code {
   display: inline-block;
@@ -253,6 +265,14 @@ details > summary { user-select: none; }
 .classify-editor form { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.5rem; flex-wrap: wrap; }
 .classify-editor select { max-width: 100%; }
 .classify-editor small { display: block; margin-top: 0.4rem; }
+.isbn-editor { margin-top: 0.35rem; }
+.isbn-editor summary { cursor: pointer; color: var(--accent); font-size: 0.9rem; }
+.isbn-editor form { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.4rem; flex-wrap: wrap; }
+.isbn-editor input { max-width: 14rem; }
+.isbn-editor small { display: block; margin-top: 0.4rem; }
+.form-note { margin: 0.35rem 0 0; font-size: 0.85rem; }
+.form-note.ok { color: #256d3b; }
+.form-note.error { color: #a33; }
 
 .view-toggle { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
 .view-toggle a, .view-toggle button {
@@ -268,6 +288,7 @@ details > summary { user-select: none; }
 
 .compact-view .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); column-gap: 2rem; }
 .compact-view .clc-level2 .grid { padding: 0.2rem 0.8rem; }
+.compact-view .clc-level3 .grid { padding: 0.2rem 0.7rem; }
 .compact-view .card {
   content-visibility: auto;
   contain-intrinsic-size: auto 2.5rem;
