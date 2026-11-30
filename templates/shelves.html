@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}书架 - LLibrary{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>书架</h1>
+  <a href="/">返回书库</a>
+</div>
+
+{% if !notice.is_empty() %}<div class="banner">{{ notice }}</div>{% endif %}
+{% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
+
+<section class="source-form shelf-form">
+  <h2>创建书架</h2>
+  <form method="post" action="/shelves">
+    <label>一级名称（可选，如 Jean）
+      <input name="group_name" maxlength="40" placeholder="可选，用于分组">
+    </label>
+    <label>书架名称
+      <input name="name" required maxlength="40" placeholder="如 待读">
+    </label>
+    <button type="submit">创建书架</button>
+  </form>
+  <p class="muted">只填书架名称会创建顶级书架；同时填写一级名称后显示为“Jean / 待读”。每个书架最多 10 本书。</p>
+</section>
+
+<h2>已有书架</h2>
+{% if groups.is_empty() %}
+<p class="empty">还没有书架，先创建一个吧。</p>
+{% else %}
+{% for group in groups %}
+<section class="shelf-group">
+  {% if !group.name.is_empty() %}<h3>{{ group.name }}</h3>{% endif %}
+  <div class="shelf-list">
+    {% for shelf in group.shelves %}
+    <a class="shelf-card" href="/shelves/{{ shelf.id }}">
+      <strong>{{ shelf.name }}</strong>
+      <span class="muted">{{ shelf.count }} / 10 本</span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endfor %}
+{% endif %}
+{% endblock %}

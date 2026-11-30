@@ -376,6 +376,39 @@ pub struct Bookmark {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct ShelfSummary {
+    pub id: i64,
+    pub group_name: String,
+    pub name: String,
+    pub count: i64,
+}
+
+impl ShelfSummary {
+    pub fn display_name(&self) -> String {
+        if self.group_name.trim().is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} / {}", self.group_name, self.name)
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ShelfDetail {
+    pub shelf: ShelfSummary,
+    pub works: Vec<WorkSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShelfAddResult {
+    Added,
+    Exists,
+    Full,
+    ShelfNotFound,
+    WorkNotFound,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ScanRun {
     pub id: i64,

@@ -57,6 +57,23 @@
     {% if !work.description.is_empty() %}
     <p class="description">{{ work.description }}</p>
     {% endif %}
+    <h2>书架</h2>
+    {% if shelves.is_empty() %}
+    <p class="muted">还没有书架，<a href="/shelves">先创建一个</a>。</p>
+    {% else %}
+    <form method="post" action="/works/{{ work.id }}/shelf" class="shelf-add">
+      <select name="shelf_id">
+        {% for shelf in shelves %}
+        <option value="{{ shelf.id }}">{{ shelf.display_name() }}（{{ shelf.count }}/10）</option>
+        {% endfor %}
+      </select>
+      <button type="submit">加入书架</button>
+    </form>
+    {% endif %}
+    {% if shelf_status == "added" %}<p class="form-note ok">已加入书架。</p>{% endif %}
+    {% if shelf_status == "exists" %}<p class="form-note">这本书已在该书架中。</p>{% endif %}
+    {% if shelf_status == "full" %}<p class="form-note error">该书架已满（最多 10 本）。</p>{% endif %}
+    {% if shelf_status == "missing" %}<p class="form-note error">书架不存在。</p>{% endif %}
     <h2>文件</h2>
     <table class="files">
       <thead><tr><th>格式</th><th>大小</th><th>路径</th><th>状态</th><th></th></tr></thead>

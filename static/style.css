@@ -335,3 +335,52 @@ details > summary { user-select: none; }
 .compact-view .card .badges { display: none; }
 
 .result-summary { margin: 0.5rem 0 0.8rem; color: var(--muted); font-size: 0.9rem; }
+
+.lucky { margin: 1rem 0 1.5rem; }
+.lucky .page-head { margin-bottom: 0.7rem; }
+.lucky h2 { margin: 0; }
+.button-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--accent);
+  text-decoration: none;
+  font-size: 0.9rem;
+}
+.button-link:hover { border-color: var(--accent); }
+
+.shelf-form { margin-bottom: 1rem; }
+.shelf-group { margin: 1rem 0 1.5rem; }
+.shelf-group h3 { margin: 0 0 0.5rem; font-size: 1.05rem; }
+.shelf-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: 0.7rem;
+}
+.shelf-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: var(--surface);
+  color: inherit;
+  text-decoration: none;
+}
+.shelf-card:hover { border-color: var(--accent); }
+.shelf-card strong { font-size: 1rem; }
+.shelf-book { display: flex; flex-direction: column; gap: 0.35rem; }
+.shelf-book .card { flex: 1; }
+.shelf-remove { text-align: right; }
+.shelf-add {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 0.5rem 0;
+}
+.shelf-add select { max-width: 100%; }

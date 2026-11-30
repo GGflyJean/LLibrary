@@ -28,7 +28,8 @@ use crate::db::Db;
 use crate::isbn_update::IsbnUpdaterHandle;
 use crate::models::{
     ClassifyProgress, ClassifyRun, FileRecord, IsbnUpdateProgress, IsbnUpdateRun, ScanProgress,
-    ScanRun, SourceConfig, SourceKind, SourceOption, WebDavCredentials, WorkFilter, WorkSummary,
+    ScanRun, ShelfAddResult, ShelfDetail, ShelfSummary, SourceConfig, SourceKind, SourceOption,
+    WebDavCredentials, WorkFilter, WorkSummary,
 };
 use crate::opac::OpacSource;
 use crate::scanner::ScannerHandle;
@@ -76,6 +77,7 @@ struct IndexTemplate {
     scan_phase: String,
     scan_processed: usize,
     scan_total: usize,
+    lucky_works: Vec<WorkSummary>,
 }
 
 #[derive(Template)]
@@ -101,6 +103,36 @@ struct DetailTemplate {
     clc_groups: Vec<ClcGroup>,
     clc_unclassified_selected: bool,
     isbn_status: String,
+    shelf_status: String,
+    shelves: Vec<ShelfSummary>,
+}
+
+#[derive(Template)]
+#[template(path = "lucky_grid.html")]
+struct LuckyTemplate {
+    lucky_works: Vec<WorkSummary>,
+}
+
+#[derive(Template)]
+#[template(path = "shelves.html")]
+struct ShelvesTemplate {
+    groups: Vec<ShelfGroupView>,
+    notice: String,
+    error: String,
+}
+
+#[derive(Debug, Clone)]
+struct ShelfGroupView {
+    name: String,
+    shelves: Vec<ShelfSummary>,
+}
+
+#[derive(Template)]
+#[template(path = "shelf.html")]
+struct ShelfTemplate {
+    shelf: ShelfDetail,
+    notice: String,
+    error: String,
 }
 
 #[derive(Template)]
@@ -444,6 +476,31 @@ struct ClassifyRequest {
 #[derive(Debug, Default, Deserialize)]
 struct DetailQuery {
     isbn: Option<String>,
+    shelf: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateShelfForm {
+    group_name: Option<String>,
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AddToShelfForm {
+    shelf_id: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct ShelfWorkForm {
+    work_id: i64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ShelvesQuery {
+    created: Option<i64>,
+    exists: Option<i64>,
+    removed: Option<i64>,
+    error: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -471,6 +528,7 @@ pub fn router(state: AppState) -> Router {
         .route("/works/{id}", get(detail))
         .route("/works/{id}/classify", post(classify_work))
         .route("/works/{id}/isbn", post(update_isbn))
+        .route("/works/{id}/shelf", post(add_work_to_shelf))
         .route("/read/{id}", get(read_file))
         .route("/files/{id}", get(file))
         .route("/files/{id}/book.epub", get(file))
@@ -489,6 +547,11 @@ pub fn router(state: AppState) -> Router {
         .route("/classify", get(classify_page).post(classify_now))
         .route("/classify/cancel", post(classify_cancel))
         .route("/isbn", get(isbn_page).post(isbn_now))
+        .route("/lucky", get(lucky))
+        .route("/shelves", get(shelves_page).post(create_shelf))
+        .route("/shelves/{id}", get(shelf_page))
+        .route("/shelves/{id}/remove", post(remove_shelf_work))
+        .route("/shelves/{id}/delete", post(delete_shelf))
         .route("/sources", get(sources_page).post(add_source))
         .route("/sources/{id}/delete", post(delete_source))
         .route("/sources/{id}/scan", post(scan_source))
@@ -570,6 +633,15 @@ async fn index(
         Ok(value) => value,
         Err(error) => return internal(error),
     };
+    let lucky_works = if flat || compact {
+        Vec::new()
+    } else {
+        let lucky_db = state.db.clone();
+        match blocking(move || lucky_db.random_works(10)).await {
+            Ok(works) => works,
+            Err(error) => return internal(error),
+        }
+    };
     let source_options = sources
         .into_iter()
         .map(|source| SourceOption {
@@ -628,8 +700,20 @@ async fn index(
             .as_ref()
             .map(|progress| progress.total)
             .unwrap_or(0),
+        lucky_works,
     };
     render(template)
+}
+
+async fn lucky(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(response) = require_web(&state, &headers) {
+        return response;
+    }
+    let db = state.db.clone();
+    match blocking(move || db.random_works(10)).await {
+        Ok(lucky_works) => render(LuckyTemplate { lucky_works }),
+        Err(error) => internal(error),
+    }
 }
 
 async fn category_works(
@@ -701,13 +785,19 @@ async fn detail(
         return response;
     }
     let db = state.db.clone();
-    let result = blocking(move || db.get_work(id)).await;
+    let result = blocking(move || {
+        let detail = db.get_work(id)?;
+        let shelves = db.list_shelves()?;
+        Ok((detail, shelves))
+    })
+    .await;
     match result {
-        Ok(Some(detail)) => {
+        Ok((Some(detail), shelves)) => {
             let cover_url = detail.work.cover_url().to_string();
             let clc_unclassified_selected = detail.work.clc_is_unclassified();
             let clc_groups = build_clc_options(&detail.work.clc_code);
             let isbn_status = query.isbn.unwrap_or_default();
+            let shelf_status = query.shelf.unwrap_or_default();
             render(DetailTemplate {
                 work: detail.work,
                 files: detail.files,
@@ -715,9 +805,11 @@ async fn detail(
                 clc_groups,
                 clc_unclassified_selected,
                 isbn_status,
+                shelf_status,
+                shelves,
             })
         }
-        Ok(None) => not_found(),
+        Ok((None, _)) => not_found(),
         Err(error) => internal(error),
     }
 }
@@ -763,6 +855,165 @@ fn normalize_isbn_input(value: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+async fn add_work_to_shelf(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(work_id): Path<i64>,
+    Form(form): Form<AddToShelfForm>,
+) -> Response {
+    if let Some(response) = require_web(&state, &headers) {
+        return response;
+    }
+    let db = state.db.clone();
+    let shelf_id = form.shelf_id;
+    match blocking(move || db.add_to_shelf(shelf_id, work_id)).await {
+        Ok(ShelfAddResult::Added) => {
+            Redirect::to(&format!("/works/{work_id}?shelf=added")).into_response()
+        }
+        Ok(ShelfAddResult::Exists) => {
+            Redirect::to(&format!("/works/{work_id}?shelf=exists")).into_response()
+        }
+        Ok(ShelfAddResult::Full) => {
+            Redirect::to(&format!("/works/{work_id}?shelf=full")).into_response()
+        }
+        Ok(ShelfAddResult::ShelfNotFound) => {
+            Redirect::to(&format!("/works/{work_id}?shelf=missing")).into_response()
+        }
+        Ok(ShelfAddResult::WorkNotFound) => not_found(),
+        Err(error) => internal(error),
+    }
+}
+
+async fn shelves_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ShelvesQuery>,
+) -> Response {
+    if let Some(response) = require_web(&state, &headers) {
+        return response;
+    }
+    let db = state.db.clone();
+    let shelves = match blocking(move || db.list_shelves()).await {
+        Ok(shelves) => shelves,
+        Err(error) => return internal(error),
+    };
+    let (notice, error) = if query.created.is_some() {
+        ("书架已创建".to_string(), String::new())
+    } else if query.exists.is_some() {
+        (String::new(), "同名书架已存在，请换一个名称".to_string())
+    } else if query.error.as_deref() == Some("invalid") {
+        (
+            String::new(),
+            "书架名称不能为空，且一级/二级名称最多 40 字".to_string(),
+        )
+    } else if query.removed.is_some() {
+        ("书架已删除".to_string(), String::new())
+    } else {
+        (String::new(), String::new())
+    };
+    render(ShelvesTemplate {
+        groups: group_shelves(shelves),
+        notice,
+        error,
+    })
+}
+
+async fn create_shelf(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<CreateShelfForm>,
+) -> Response {
+    if let Some(response) = require_web(&state, &headers) {
+        return response;
+    }
+    let group_name = form
+        .group_name
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let name = form.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 40 || group_name.chars().count() > 40 {
+        return Redirect::to("/shelves?error=invalid").into_response();
+    }
+    let db = state.db.clone();
+    match blocking(move || db.create_shelf(&group_name, &name)).await {
+        Ok(Some(_)) => Redirect::to("/shelves?created=1").into_response(),
+        Ok(None) => Redirect::to("/shelves?exists=1").into_response(),
+        Err(error) => internal(error),
+    }
+}
+
+async fn shelf_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Query(query): Query<ShelvesQuery>,
+) -> Response {
+    if let Some(response) = require_web(&state, &headers) {
+        return response;
+    }
+    let db = state.db.clone();
+    let shelf = match blocking(move || db.get_shelf(id)).await {
+        Ok(Some(shelf)) => shelf,
+        Ok(None) => return not_found(),
+        Err(error) => return internal(error),
+    };
+    let notice = if query.removed.is_some() {
+        "已从书架移出".to_string()
+    } else {
+        String::new()
+    };
+    render(ShelfTemplate {
+        shelf,
+        notice,
+        error: String::new(),
+    })
+}
+
+async fn remove_shelf_work(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Form(form): Form<ShelfWorkForm>,
+) -> Response {
+    if let Some(response) = require_web(&state, &headers) {
+        return response;
+    }
+    let db = state.db.clone();
+    let work_id = form.work_id;
+    match blocking(move || db.remove_from_shelf(id, work_id)).await {
+        Ok(_) => Redirect::to(&format!("/shelves/{id}?removed=1")).into_response(),
+        Err(error) => internal(error),
+    }
+}
+
+async fn delete_shelf(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    if let Some(response) = require_web(&state, &headers) {
+        return response;
+    }
+    let db = state.db.clone();
+    match blocking(move || db.delete_shelf(id)).await {
+        Ok(_) => Redirect::to("/shelves?removed=1").into_response(),
+        Err(error) => internal(error),
+    }
+}
+
+fn group_shelves(shelves: Vec<ShelfSummary>) -> Vec<ShelfGroupView> {
+    let mut map: std::collections::BTreeMap<String, Vec<ShelfSummary>> =
+        std::collections::BTreeMap::new();
+    for shelf in shelves {
+        map.entry(shelf.group_name.clone()).or_default().push(shelf);
+    }
+    map.into_iter()
+        .map(|(name, shelves)| ShelfGroupView { name, shelves })
+        .collect()
 }
 
 async fn classify_work(
@@ -3435,5 +3686,121 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    }
+
+    #[tokio::test]
+    async fn lucky_shows_ten_random_works() {
+        let (_dir, state, _work, _file) = test_state();
+        let db = state.db.clone();
+        let source_id = db.list_sources().unwrap()[0].id;
+        for index in 0..12 {
+            let work = db
+                .insert_work(
+                    &format!("lucky-{index}"),
+                    &BookMetadata {
+                        title: format!("随机书 {index}"),
+                        authors: "作者".to_string(),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .unwrap();
+            db.upsert_file(&NewFile {
+                work_id: work,
+                source_id,
+                rel_path: format!("lucky-{index}.epub"),
+                basename: format!("lucky-{index}"),
+                format: "epub".to_string(),
+                size: 1,
+                mtime: 0,
+                hash: String::new(),
+                page_count: 0,
+                error: None,
+            })
+            .unwrap();
+        }
+        let app = router(state);
+
+        let response = app.clone().oneshot(request("/", true)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        assert!(body.contains("好手气"));
+        assert!(body.contains("换一批"));
+
+        let response = app.clone().oneshot(request("/lucky", true)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        assert_eq!(body.matches("class=\"card\"").count(), 10);
+    }
+
+    #[tokio::test]
+    async fn shelves_create_add_and_remove() {
+        let (_dir, state, work, _file) = test_state();
+        let db = state.db.clone();
+        let app = router(state);
+
+        let response = app
+            .clone()
+            .oneshot(request("/shelves", true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(body_text(response).await.contains("创建书架"));
+
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("group_name", "Jean")
+            .append_pair("name", "待读")
+            .finish();
+        let response = app
+            .clone()
+            .oneshot(post_form("/shelves", &form, true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+        let shelf = db.list_shelves().unwrap()[0].id;
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("shelf_id", &shelf.to_string())
+            .finish();
+        let response = app
+            .clone()
+            .oneshot(post_form(&format!("/works/{work}/shelf"), &form, true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert!(response
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .contains("shelf=added"));
+
+        let response = app
+            .clone()
+            .oneshot(request(&format!("/shelves/{shelf}"), true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        assert!(body.contains("Jean / 待读"));
+        assert!(body.contains("论语译注"));
+        assert!(body.contains("移出书架"));
+
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("work_id", &work.to_string())
+            .finish();
+        let response = app
+            .clone()
+            .oneshot(post_form(&format!("/shelves/{shelf}/remove"), &form, true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+        let response = app
+            .clone()
+            .oneshot(request(&format!("/shelves/{shelf}"), true))
+            .await
+            .unwrap();
+        assert!(body_text(response).await.contains("书架还是空的"));
     }
 }

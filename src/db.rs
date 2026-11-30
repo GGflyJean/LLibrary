@@ -8,8 +8,9 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
 use crate::models::{
     BookMetadata, Bookmark, ClassifyCandidate, ClassifyRun, ClassifyStats, FileRecord,
-    IsbnCandidate, IsbnUpdateRun, IsbnUpdateStats, ReadingProgress, ScanRun, ScanStats, SourceKind,
-    SourceRecord, WorkDetail, WorkFilter, WorkSummary,
+    IsbnCandidate, IsbnUpdateRun, IsbnUpdateStats, ReadingProgress, ScanRun, ScanStats,
+    ShelfAddResult, ShelfDetail, ShelfSummary, SourceKind, SourceRecord, WorkDetail, WorkFilter,
+    WorkSummary,
 };
 
 #[derive(Debug, Clone)]
@@ -180,6 +181,24 @@ impl Db {
             );
 
             CREATE INDEX IF NOT EXISTS idx_bookmarks_work ON bookmarks(work_id);
+
+            CREATE TABLE IF NOT EXISTS shelves (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_name TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(group_name, name)
+            );
+
+            CREATE TABLE IF NOT EXISTS shelf_items (
+                shelf_id INTEGER NOT NULL REFERENCES shelves(id) ON DELETE CASCADE,
+                work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+                added_at TEXT NOT NULL,
+                PRIMARY KEY (shelf_id, work_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_shelf_items_work ON shelf_items(work_id);
+            CREATE INDEX IF NOT EXISTS idx_shelves_group ON shelves(group_name, name);
 
             CREATE INDEX IF NOT EXISTS idx_files_hash ON files(hash);
             CREATE INDEX IF NOT EXISTS idx_files_basename ON files(basename);
@@ -772,6 +791,178 @@ impl Db {
         let conn = self.connection()?;
         let changed = conn.execute("DELETE FROM bookmarks WHERE id = ?1", params![id])?;
         Ok(changed > 0)
+    }
+
+    pub fn list_shelves(&self) -> Result<Vec<ShelfSummary>> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.group_name, s.name, COUNT(si.work_id)
+             FROM shelves s
+             LEFT JOIN shelf_items si ON si.shelf_id = s.id
+             GROUP BY s.id, s.group_name, s.name
+             ORDER BY s.group_name COLLATE NOCASE, s.name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ShelfSummary {
+                id: row.get(0)?,
+                group_name: row.get(1)?,
+                name: row.get(2)?,
+                count: row.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn create_shelf(&self, group_name: &str, name: &str) -> Result<Option<i64>> {
+        let conn = self.connection()?;
+        let existing: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM shelves WHERE group_name = ?1 AND name = ?2",
+                params![group_name, name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            return Ok(None);
+        }
+        conn.execute(
+            "INSERT INTO shelves (group_name, name, created_at) VALUES (?1, ?2, ?3)",
+            params![group_name, name, now()],
+        )?;
+        Ok(Some(conn.last_insert_rowid()))
+    }
+
+    pub fn get_shelf(&self, id: i64) -> Result<Option<ShelfDetail>> {
+        let conn = self.connection()?;
+        let shelf = conn
+            .query_row(
+                "SELECT s.id, s.group_name, s.name, COUNT(si.work_id)
+                 FROM shelves s
+                 LEFT JOIN shelf_items si ON si.shelf_id = s.id
+                 WHERE s.id = ?1
+                 GROUP BY s.id, s.group_name, s.name",
+                params![id],
+                |row| {
+                    Ok(ShelfSummary {
+                        id: row.get(0)?,
+                        group_name: row.get(1)?,
+                        name: row.get(2)?,
+                        count: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(shelf) = shelf else {
+            return Ok(None);
+        };
+        let mut stmt = conn.prepare(
+            "SELECT w.id, w.title, w.authors, w.publisher, w.isbn, w.description, w.language,
+                    w.pub_date, w.clc_code, w.clc_label, w.clc_manual, w.cover_path,
+                    (SELECT GROUP_CONCAT(DISTINCT f.format) FROM files f WHERE f.work_id = w.id AND f.missing = 0),
+                    (SELECT COUNT(*) FROM files f WHERE f.work_id = w.id),
+                    (SELECT COUNT(*) FROM files f WHERE f.work_id = w.id AND f.missing = 0),
+                    (SELECT MAX(f.is_duplicate) FROM files f WHERE f.work_id = w.id)
+             FROM works w
+             JOIN shelf_items si ON si.work_id = w.id
+             WHERE si.shelf_id = ?1
+             ORDER BY si.added_at, w.id",
+        )?;
+        let rows = stmt.query_map(params![id], work_from_row)?;
+        let mut works = Vec::new();
+        for row in rows {
+            works.push(row?);
+        }
+        Ok(Some(ShelfDetail { shelf, works }))
+    }
+
+    pub fn add_to_shelf(&self, shelf_id: i64, work_id: i64) -> Result<ShelfAddResult> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        let shelf_exists: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM shelves WHERE id = ?1",
+                params![shelf_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if shelf_exists.is_none() {
+            return Ok(ShelfAddResult::ShelfNotFound);
+        }
+        let work_exists: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM works WHERE id = ?1",
+                params![work_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if work_exists.is_none() {
+            return Ok(ShelfAddResult::WorkNotFound);
+        }
+        let already: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM shelf_items WHERE shelf_id = ?1 AND work_id = ?2",
+                params![shelf_id, work_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if already.is_some() {
+            return Ok(ShelfAddResult::Exists);
+        }
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM shelf_items WHERE shelf_id = ?1",
+            params![shelf_id],
+            |row| row.get(0),
+        )?;
+        if count >= 10 {
+            return Ok(ShelfAddResult::Full);
+        }
+        tx.execute(
+            "INSERT INTO shelf_items (shelf_id, work_id, added_at) VALUES (?1, ?2, ?3)",
+            params![shelf_id, work_id, now()],
+        )?;
+        tx.commit()?;
+        Ok(ShelfAddResult::Added)
+    }
+
+    pub fn remove_from_shelf(&self, shelf_id: i64, work_id: i64) -> Result<bool> {
+        let conn = self.connection()?;
+        let changed = conn.execute(
+            "DELETE FROM shelf_items WHERE shelf_id = ?1 AND work_id = ?2",
+            params![shelf_id, work_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_shelf(&self, id: i64) -> Result<bool> {
+        let conn = self.connection()?;
+        let changed = conn.execute("DELETE FROM shelves WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn random_works(&self, limit: i64) -> Result<Vec<WorkSummary>> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT w.id, w.title, w.authors, w.publisher, w.isbn, w.description, w.language,
+                    w.pub_date, w.clc_code, w.clc_label, w.clc_manual, w.cover_path,
+                    (SELECT GROUP_CONCAT(DISTINCT f.format) FROM files f WHERE f.work_id = w.id AND f.missing = 0),
+                    (SELECT COUNT(*) FROM files f WHERE f.work_id = w.id),
+                    (SELECT COUNT(*) FROM files f WHERE f.work_id = w.id AND f.missing = 0),
+                    (SELECT MAX(f.is_duplicate) FROM files f WHERE f.work_id = w.id)
+             FROM works w
+             WHERE EXISTS (SELECT 1 FROM files f WHERE f.work_id = w.id AND f.missing = 0)
+             ORDER BY RANDOM()
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], work_from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     pub fn find_work_id_by_basename(&self, basename: &str) -> Result<Option<i64>> {
@@ -1708,6 +1899,79 @@ mod tests {
         let detail = db.get_work(work).unwrap().unwrap();
         assert_eq!(detail.work.clc_code, "K2");
         assert!(detail.work.clc_manual);
+    }
+
+    #[test]
+    fn shelves_enforce_ten_books_and_random_returns_limit() {
+        let (_dir, db) = temp_db();
+        let source = db
+            .insert_source(
+                "s",
+                SourceKind::Local,
+                "/books",
+                None,
+                true,
+                false,
+                None,
+                "hash",
+            )
+            .unwrap();
+        let mut works = Vec::new();
+        for index in 0..12 {
+            let work = db
+                .insert_work(
+                    &format!("shelf-{index}"),
+                    &metadata(&format!("书名 {index}"), "作者", ""),
+                    None,
+                )
+                .unwrap();
+            db.upsert_file(&NewFile {
+                work_id: work,
+                source_id: source,
+                rel_path: format!("book-{index}.epub"),
+                basename: format!("book-{index}"),
+                format: "epub".to_string(),
+                size: 1,
+                mtime: 0,
+                hash: String::new(),
+                page_count: 0,
+                error: None,
+            })
+            .unwrap();
+            works.push(work);
+        }
+        assert_eq!(db.random_works(10).unwrap().len(), 10);
+
+        let shelf = db.create_shelf("Jean", "待读").unwrap().expect("created");
+        assert!(db.create_shelf("Jean", "待读").unwrap().is_none());
+        for work in works.iter().take(10) {
+            assert_eq!(
+                db.add_to_shelf(shelf, *work).unwrap(),
+                ShelfAddResult::Added
+            );
+        }
+        assert_eq!(
+            db.add_to_shelf(shelf, works[0]).unwrap(),
+            ShelfAddResult::Exists
+        );
+        assert_eq!(
+            db.add_to_shelf(shelf, works[10]).unwrap(),
+            ShelfAddResult::Full
+        );
+        let shelves = db.list_shelves().unwrap();
+        assert_eq!(shelves.len(), 1);
+        assert_eq!(shelves[0].display_name(), "Jean / 待读");
+        assert_eq!(shelves[0].count, 10);
+        let detail = db.get_shelf(shelf).unwrap().unwrap();
+        assert_eq!(detail.works.len(), 10);
+
+        assert!(db.remove_from_shelf(shelf, works[0]).unwrap());
+        assert_eq!(
+            db.add_to_shelf(shelf, works[10]).unwrap(),
+            ShelfAddResult::Added
+        );
+        assert!(db.delete_shelf(shelf).unwrap());
+        assert!(db.get_shelf(shelf).unwrap().is_none());
     }
 
     #[test]

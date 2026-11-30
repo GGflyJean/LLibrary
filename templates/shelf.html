@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}{{ shelf.shelf.display_name() }} - LLibrary{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ shelf.shelf.display_name() }}</h1>
+  <div class="actions">
+    <a href="/shelves">全部书架</a>
+    <form method="post" action="/shelves/{{ shelf.shelf.id }}/delete" class="inline"
+          onsubmit="return confirm('删除书架不会删除书籍文件，确定？');">
+      <button type="submit" class="danger">删除书架</button>
+    </form>
+  </div>
+</div>
+<p class="muted">{{ shelf.works.len() }} / 10 本</p>
+
+{% if !notice.is_empty() %}<div class="banner">{{ notice }}</div>{% endif %}
+{% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
+
+{% if shelf.works.is_empty() %}
+<p class="empty">书架还是空的，去书籍详情页添加。</p>
+{% else %}
+<div class="grid">
+  {% for work in shelf.works %}
+  <div class="shelf-book">
+    {% include "_card.html" %}
+    <form method="post" action="/shelves/{{ shelf.shelf.id }}/remove" class="shelf-remove">
+      <input type="hidden" name="work_id" value="{{ work.id }}">
+      <button type="submit" class="link">移出书架</button>
+    </form>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

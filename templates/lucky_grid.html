@@ -1,0 +1,9 @@
+{% if lucky_works.is_empty() %}
+<p class="empty">书库还没有可推荐的作品。</p>
+{% else %}
+<div class="grid">
+  {% for work in lucky_works %}
+    {% include "_card.html" %}
+  {% endfor %}
+</div>
+{% endif %}
