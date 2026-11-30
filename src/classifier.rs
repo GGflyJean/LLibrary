@@ -479,6 +479,7 @@ mod tests {
             url,
             delay_ms: 0,
             enabled: true,
+            kind: crate::opac::OpacKind::Html,
         }
     }
 

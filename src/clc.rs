@@ -726,8 +726,9 @@ pub fn normalize_code(value: &str) -> Option<String> {
         .filter(|character| !character.is_whitespace())
         .collect();
     let upper = compact.to_ascii_uppercase();
+    let base = upper.split('=').next().unwrap_or(&upper);
     code_regex()
-        .captures(&upper)
+        .captures(base)
         .map(|captures| captures[0].to_string())
 }
 
@@ -923,6 +924,7 @@ mod tests {
         assert_eq!(normalize_code(" i247.5 "), Some("I247.5".to_string()));
         assert_eq!(normalize_code("A711"), Some("A711".to_string()));
         assert_eq!(normalize_code("TP312.1"), Some("TP312.1".to_string()));
+        assert_eq!(normalize_code("K834.787=5"), Some("K834.787".to_string()));
         assert_eq!(normalize_code("978-7-5598-3817-9"), None);
         assert_eq!(normalize_code("ISBN"), None);
     }

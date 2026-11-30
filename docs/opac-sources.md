@@ -73,22 +73,32 @@ ISBN 缺失
 ## LLibrary 中的实现
 
 - 入口：Web 端 `/classify`，CLI `llibrary classify --scope missing` 或 `--scope all`。
-- 默认源：国图、清华、北大、上海图书馆、浙江大学、CALIS，均使用 Aleph 风格 ISBN 检索 URL；可在 `src/opac.rs` 查看完整模板。
-- 自定义源（不改代码）：设置 `OPAC_SOURCES_FILE` 指向 JSON 文件。`url` 必须包含 `{isbn}` 占位符；`delay_ms` 可覆盖全局最小间隔。
+- 默认只启用 **CALIS 联合目录 ISBN API**：先按 ISBN 搜索，再取 MARC 的 `690/686` 子字段作为中图法分类号。实测样例 `9787508626017 → K834.787`、`9787508651910 → F713.87`、`9787508616438 → F121`。
+- 未默认启用的源：国图、清华、北大、上海图书馆、浙江大学仍保留在默认列表中，但 `enabled=false`。在本机实测中：浙大返回 HTTP 403，国图/北大连接超时，清华/上海图书馆 DNS 解析失败；不同网络环境结果可能不同，可在 JSON 中启用或替换 URL。
+- 自定义源（不改代码）：设置 `OPAC_SOURCES_FILE` 指向 JSON 文件。HTML 源的 `url` 必须包含 `{isbn}` 占位符；`delay_ms` 可覆盖全局最小间隔。`kind` 支持 `html`（默认）和 `calis`。
 
 ```json
 [
+  {
+    "id": "calis",
+    "name": "CALIS 联合目录 ISBN API",
+    "url": "https://opac2.calis.edu.cn/prod-api/opac/codex/ekb/opac",
+    "delay_ms": 800,
+    "enabled": true,
+    "kind": "calis"
+  },
   {
     "id": "nlc",
     "name": "中国国家图书馆 OPAC",
     "url": "https://opac.nlc.cn/F?func=find-b&find_code=ISBN&request={isbn}",
     "delay_ms": 3000,
-    "enabled": true
+    "enabled": false,
+    "kind": "html"
   }
 ]
 ```
 
-- 限速：`OPAC_MIN_INTERVAL_MS`（默认 3000）是每个源的两次请求最小间隔，实际等待会再加 0–25% 随机抖动；同一源通过信号量串行，不同源之间并发。
+- 限速：`OPAC_MIN_INTERVAL_MS`（默认 3000）是 HTML 源的最小间隔；`OPAC_CALIS_INTERVAL_MS`（默认 800）是 CALIS API 的最小间隔。实际等待会再加 0–25% 随机抖动；同一源通过信号量串行，不同源之间并发。
 - 分批：待处理 ISBN 按轮询分给各源，例如 50 个 ISBN + 6 个源，每源约 8–9 个；每个源内部按间隔依次请求。
 - 解析：先解析搜索页的“中图法分类号/分类号/MARC 686/690”，找不到时尝试跟踪 `func=full-set-set`/`full-record` 详情链接再解析一次。
 - 缓存：命中结果写入 `opac_cache(isbn, source)`；再次运行直接使用缓存，不再请求站点。未命中/错误不写入缓存，下次任务会重试。
