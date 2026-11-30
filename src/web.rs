@@ -25,9 +25,10 @@ use crate::config::Config;
 use crate::covers::CoverStore;
 use crate::crypto::SecretBox;
 use crate::db::Db;
+use crate::isbn_update::IsbnUpdaterHandle;
 use crate::models::{
-    ClassifyProgress, ClassifyRun, FileRecord, ScanProgress, ScanRun, SourceConfig, SourceKind,
-    SourceOption, WebDavCredentials, WorkFilter, WorkSummary,
+    ClassifyProgress, ClassifyRun, FileRecord, IsbnUpdateProgress, IsbnUpdateRun, ScanProgress,
+    ScanRun, SourceConfig, SourceKind, SourceOption, WebDavCredentials, WorkFilter, WorkSummary,
 };
 use crate::opac::OpacSource;
 use crate::scanner::ScannerHandle;
@@ -44,6 +45,7 @@ pub struct AppState {
     pub auth: Arc<Auth>,
     pub scanner: ScannerHandle,
     pub classifier: ClassifierHandle,
+    pub isbn_updater: IsbnUpdaterHandle,
     pub covers: CoverStore,
     pub static_dir: PathBuf,
 }
@@ -174,6 +176,19 @@ struct ClassifyTemplate {
     progress: Option<ClassifyProgress>,
     runs: Vec<ClassifyRun>,
     sources: Vec<OpacSource>,
+    latest_sources: Vec<SourceStatView>,
+}
+
+#[derive(Debug, Clone)]
+struct SourceStatView {
+    id: String,
+    name: String,
+    requested: usize,
+    hits: usize,
+    misses: usize,
+    errors: usize,
+    cached: usize,
+    skipped: usize,
 }
 
 impl ClassifyTemplate {
@@ -224,6 +239,83 @@ impl ClassifyTemplate {
         self.progress
             .as_ref()
             .map(|progress| progress.scope.as_str())
+            .unwrap_or("")
+    }
+
+    fn progress_sources(&self) -> Vec<SourceStatView> {
+        let Some(progress) = &self.progress else {
+            return Vec::new();
+        };
+        progress
+            .sources
+            .iter()
+            .map(|(id, stat)| SourceStatView {
+                id: id.clone(),
+                name: self
+                    .sources
+                    .iter()
+                    .find(|source| &source.id == id)
+                    .map(|source| source.name.clone())
+                    .unwrap_or_else(|| id.clone()),
+                requested: stat.requested,
+                hits: stat.hits,
+                misses: stat.misses,
+                errors: stat.errors,
+                cached: stat.cached,
+                skipped: stat.skipped,
+            })
+            .collect()
+    }
+}
+
+#[derive(Template)]
+#[template(path = "isbn.html")]
+struct IsbnTemplate {
+    running: bool,
+    progress: Option<IsbnUpdateProgress>,
+    runs: Vec<IsbnUpdateRun>,
+}
+
+impl IsbnTemplate {
+    fn progress_processed(&self) -> usize {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.processed)
+            .unwrap_or(0)
+    }
+
+    fn progress_total(&self) -> usize {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.total)
+            .unwrap_or(0)
+    }
+
+    fn progress_updated(&self) -> usize {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.updated)
+            .unwrap_or(0)
+    }
+
+    fn progress_failed(&self) -> usize {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.failed)
+            .unwrap_or(0)
+    }
+
+    fn progress_unable(&self) -> usize {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.unable)
+            .unwrap_or(0)
+    }
+
+    fn progress_current(&self) -> &str {
+        self.progress
+            .as_ref()
+            .map(|progress| progress.current.as_str())
             .unwrap_or("")
     }
 }
@@ -395,6 +487,8 @@ pub fn router(state: AppState) -> Router {
         .route("/scan", post(scan_now))
         .route("/rebuild", post(rebuild_all))
         .route("/classify", get(classify_page).post(classify_now))
+        .route("/classify/cancel", post(classify_cancel))
+        .route("/isbn", get(isbn_page).post(isbn_now))
         .route("/sources", get(sources_page).post(add_source))
         .route("/sources/{id}/delete", post(delete_source))
         .route("/sources/{id}/scan", post(scan_source))
@@ -405,6 +499,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scans/{id}", get(api_scan))
         .route("/api/classify/current", get(api_classify_current))
         .route("/api/classify/runs", get(api_classify_runs))
+        .route("/api/isbn/current", get(api_isbn_current))
+        .route("/api/isbn/runs", get(api_isbn_runs))
         .route(
             "/api/progress/{work_id}",
             get(get_progress).post(save_progress),
@@ -1335,12 +1431,45 @@ async fn classify_page(State(state): State<AppState>, headers: HeaderMap) -> Res
         Err(error) => return internal(error),
     };
     let progress = state.classifier.progress();
+    let sources = state.classifier.sources();
+    let names: std::collections::HashMap<String, String> = sources
+        .iter()
+        .map(|source| (source.id.clone(), source.name.clone()))
+        .collect();
+    let latest_sources = runs
+        .first()
+        .map(|run| {
+            run.stats
+                .sources
+                .iter()
+                .map(|(id, stat)| SourceStatView {
+                    id: id.clone(),
+                    name: names.get(id).cloned().unwrap_or_else(|| id.clone()),
+                    requested: stat.requested,
+                    hits: stat.hits,
+                    misses: stat.misses,
+                    errors: stat.errors,
+                    cached: stat.cached,
+                    skipped: stat.skipped,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     render(ClassifyTemplate {
         running: progress.is_some(),
         progress,
         runs,
-        sources: state.classifier.sources(),
+        sources,
+        latest_sources,
     })
+}
+
+async fn classify_cancel(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(response) = require_api(&state, &headers) {
+        return response;
+    }
+    state.classifier.cancel();
+    Redirect::to("/classify").into_response()
 }
 
 async fn classify_now(
@@ -1358,6 +1487,33 @@ async fn classify_now(
         .unwrap_or(ClassifyScope::Missing);
     match state.classifier.enqueue(scope).await {
         Ok(()) => Redirect::to("/classify").into_response(),
+        Err(error) => internal(error),
+    }
+}
+
+async fn isbn_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(response) = require_web(&state, &headers) {
+        return response;
+    }
+    let db = state.db.clone();
+    let runs = match blocking(move || db.latest_isbn_runs(20)).await {
+        Ok(runs) => runs,
+        Err(error) => return internal(error),
+    };
+    let progress = state.isbn_updater.progress();
+    render(IsbnTemplate {
+        running: progress.is_some(),
+        progress,
+        runs,
+    })
+}
+
+async fn isbn_now(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(response) = require_api(&state, &headers) {
+        return response;
+    }
+    match state.isbn_updater.enqueue().await {
+        Ok(()) => Redirect::to("/isbn").into_response(),
         Err(error) => internal(error),
     }
 }
@@ -1634,6 +1790,24 @@ async fn api_classify_runs(State(state): State<AppState>, headers: HeaderMap) ->
     }
     let db = state.db.clone();
     match blocking(move || db.latest_classify_runs(50)).await {
+        Ok(runs) => Json(runs).into_response(),
+        Err(error) => internal(error),
+    }
+}
+
+async fn api_isbn_current(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(response) = require_api(&state, &headers) {
+        return response;
+    }
+    Json(state.isbn_updater.progress()).into_response()
+}
+
+async fn api_isbn_runs(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(response) = require_api(&state, &headers) {
+        return response;
+    }
+    let db = state.db.clone();
+    match blocking(move || db.latest_isbn_runs(50)).await {
         Ok(runs) => Json(runs).into_response(),
         Err(error) => internal(error),
     }
@@ -2020,6 +2194,7 @@ mod tests {
     use super::*;
     use crate::classifier::Classifier;
     use crate::db::NewFile;
+    use crate::isbn_update::IsbnUpdater;
     use crate::models::BookMetadata;
     use crate::scanner::Scanner;
     use axum::http::{Request, StatusCode};
@@ -2119,12 +2294,14 @@ mod tests {
         let scanner = ScannerHandle::spawn(Scanner::new(db.clone(), covers.clone(), None));
         let classifier =
             ClassifierHandle::spawn(Classifier::new(db.clone(), Vec::new()).expect("classifier"));
+        let isbn_updater = IsbnUpdaterHandle::spawn(IsbnUpdater::new(db.clone(), None));
         let state = AppState {
             config: Arc::new(config),
             db,
             auth,
             scanner,
             classifier,
+            isbn_updater,
             covers,
             static_dir: PathBuf::from("static"),
         };
@@ -3213,6 +3390,48 @@ mod tests {
         let response = app
             .clone()
             .oneshot(post_form("/classify", &form, true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    }
+
+    #[tokio::test]
+    async fn isbn_page_and_api() {
+        let (_dir, state, _work, _file) = test_state();
+        let app = router(state);
+
+        let response = app.clone().oneshot(request("/isbn", true)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        assert!(body.contains("补全缺失 ISBN"));
+        assert!(body.contains("最近任务"));
+
+        let response = app
+            .clone()
+            .oneshot(request("/api/isbn/current", true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_text(response).await, "null");
+
+        let response = app
+            .clone()
+            .oneshot(request("/api/isbn/runs", true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_text(response).await, "[]");
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/isbn")
+                    .header(header::AUTHORIZATION, basic())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SEE_OTHER);

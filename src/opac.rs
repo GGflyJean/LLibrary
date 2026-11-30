@@ -202,6 +202,22 @@ impl OpacClient {
                 }
             }
         }
+        if let Some(frame) = find_frame_url(&page, &url) {
+            if frame != url {
+                let frame_page = self.fetch(source, &frame).await?;
+                if let Some(hit) = parse_clc_page(&frame_page) {
+                    return Ok(Some(hit));
+                }
+                if let Some(detail) = find_detail_url(&frame_page, &frame) {
+                    if detail != frame && detail != url {
+                        let detail_page = self.fetch(source, &detail).await?;
+                        if let Some(hit) = parse_clc_page(&detail_page) {
+                            return Ok(Some(hit));
+                        }
+                    }
+                }
+            }
+        }
         Ok(None)
     }
 
@@ -356,11 +372,11 @@ fn clc_patterns() -> &'static [Regex] {
     PATTERNS.get_or_init(|| {
         vec![
             Regex::new(
-                r"(?i)(?:中图法?分类号?|中图分类号?|分类号|CLC|Chinese\s+Library\s+Classification)\s*[:：=\-]?\s*(?P<code>[A-Za-z]{1,2}\d{1,4}(?:(?:\.|-)\d+)?)(?:\s*(?P<label>[\p{Han}]{1,20}))?",
+                r"(?i)(?:中图法?分类号?|中图分类号?|分类号|CLC|Chinese\s+Library\s+Classification)\s*[:：=\-\(\)（）]*\s*(?P<code>[A-Za-z]{1,2}\s*\d{1,4}(?:(?:\.|-)\s*\d+)?)(?:\s*(?P<label>[\p{Han}]{1,20}))?",
             )
             .expect("CLC 分类号正则"),
             Regex::new(
-                r"(?i)\b(?:686|690)\b\s*[:：=\-]?\s*(?P<code>[A-Za-z]{1,2}\d{1,4}(?:(?:\.|-)\d+)?)(?:\s*(?P<label>[\p{Han}]{1,20}))?",
+                r"(?i)\b(?:686|690)\b(?:\$[A-Za-z]|[^A-Za-z]){0,20}(?P<code>[A-Za-z]{1,2}\s*\d{1,4}(?:(?:\.|-)\s*\d+)?)(?:\s*(?P<label>[\p{Han}]{1,20}))?",
             )
             .expect("MARC 686/690 正则"),
         ]
@@ -444,6 +460,35 @@ pub fn find_detail_url(html: &str, base: &str) -> Option<String> {
     None
 }
 
+pub fn find_frame_url(html: &str, base: &str) -> Option<String> {
+    let base = url::Url::parse(base).ok()?;
+    for captures in frame_href_regex().captures_iter(html) {
+        let Some(href) = captures.get(1) else {
+            continue;
+        };
+        let href = href.as_str().trim();
+        if href.is_empty() || href.starts_with('#') || href.starts_with("javascript:") {
+            continue;
+        }
+        let Ok(url) = base.join(href) else {
+            continue;
+        };
+        if url.host_str() != base.host_str() {
+            continue;
+        }
+        return Some(url.to_string());
+    }
+    None
+}
+
+fn frame_href_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?is)<(?:frame|iframe)\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#)
+            .expect("frame 链接正则")
+    })
+}
+
 fn detail_href_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -473,6 +518,12 @@ mod tests {
     }
 
     #[test]
+    fn parses_marc_subfield_and_spaced_code() {
+        let hit = parse_clc_page("<p>686 ##$aI 247.5 长篇小说</p>").expect("clc");
+        assert_eq!(hit.code, "I247.5");
+    }
+
+    #[test]
     fn ignores_isbn_pages_without_classification() {
         assert!(parse_clc_page("<p>ISBN 978-7-5598-3817-9</p>").is_none());
     }
@@ -486,6 +537,13 @@ mod tests {
         )
         .expect("detail");
         assert!(url.starts_with("https://opac.nlc.cn/F?func=full-set-set"));
+    }
+
+    #[test]
+    fn resolves_frame_link() {
+        let html = r#"<frameset><frame src="/F/abc"></frameset>"#;
+        let url = find_frame_url(html, "https://opac.nlc.cn/F?func=find-b").expect("frame");
+        assert_eq!(url, "https://opac.nlc.cn/F/abc");
     }
 
     #[test]

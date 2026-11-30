@@ -8,8 +8,8 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
 use crate::models::{
     BookMetadata, Bookmark, ClassifyCandidate, ClassifyRun, ClassifyStats, FileRecord,
-    ReadingProgress, ScanRun, ScanStats, SourceKind, SourceRecord, WorkDetail, WorkFilter,
-    WorkSummary,
+    IsbnCandidate, IsbnUpdateRun, IsbnUpdateStats, ReadingProgress, ScanRun, ScanStats, SourceKind,
+    SourceRecord, WorkDetail, WorkFilter, WorkSummary,
 };
 
 #[derive(Debug, Clone)]
@@ -98,6 +98,15 @@ impl Db {
             CREATE TABLE IF NOT EXISTS classify_runs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 scope TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                status TEXT NOT NULL,
+                stats_json TEXT NOT NULL DEFAULT '{}',
+                error TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS isbn_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 started_at TEXT NOT NULL,
                 finished_at TEXT,
                 status TEXT NOT NULL,
@@ -444,6 +453,85 @@ impl Db {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub fn start_isbn_run(&self) -> Result<i64> {
+        let conn = self.connection()?;
+        conn.execute(
+            "INSERT INTO isbn_runs (started_at, status, stats_json) VALUES (?1, 'running', '{}')",
+            params![now()],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn finish_isbn_run(
+        &self,
+        run_id: i64,
+        status: &str,
+        stats: &IsbnUpdateStats,
+        error: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.connection()?;
+        let stats_json = serde_json::to_string(stats)?;
+        conn.execute(
+            "UPDATE isbn_runs SET finished_at = ?1, status = ?2, stats_json = ?3, error = ?4 WHERE id = ?5",
+            params![now(), status, stats_json, error, run_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_isbn_run(&self, id: i64) -> Result<Option<IsbnUpdateRun>> {
+        let conn = self.connection()?;
+        let row = conn
+            .query_row(
+                "SELECT id, started_at, finished_at, status, stats_json, error
+                 FROM isbn_runs WHERE id = ?1",
+                params![id],
+                isbn_run_from_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn latest_isbn_runs(&self, limit: i64) -> Result<Vec<IsbnUpdateRun>> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, started_at, finished_at, status, stats_json, error
+             FROM isbn_runs ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], isbn_run_from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn works_missing_isbn(&self, limit: i64) -> Result<Vec<IsbnCandidate>> {
+        let conn = self.connection()?;
+        let mut stmt =
+            conn.prepare("SELECT id, title, isbn FROM works WHERE isbn = '' ORDER BY id LIMIT ?1")?;
+        let rows = stmt.query_map(params![limit], |row| {
+            Ok(IsbnCandidate {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                isbn: row.get(2)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn set_work_isbn_if_empty(&self, id: i64, isbn: &str) -> Result<bool> {
+        let conn = self.connection()?;
+        let changed = conn.execute(
+            "UPDATE works SET isbn = ?1, updated_at = ?2 WHERE id = ?3 AND isbn = ''",
+            params![isbn, now(), id],
+        )?;
+        Ok(changed > 0)
     }
 
     pub fn classify_candidates(&self, scope: &str, limit: i64) -> Result<Vec<ClassifyCandidate>> {
@@ -1191,6 +1279,19 @@ fn classify_run_from_row(row: &Row<'_>) -> rusqlite::Result<ClassifyRun> {
         status: row.get(4)?,
         stats,
         error: row.get(6)?,
+    })
+}
+
+fn isbn_run_from_row(row: &Row<'_>) -> rusqlite::Result<IsbnUpdateRun> {
+    let stats_json: String = row.get(4)?;
+    let stats = serde_json::from_str(&stats_json).unwrap_or_default();
+    Ok(IsbnUpdateRun {
+        id: row.get(0)?,
+        started_at: row.get(1)?,
+        finished_at: row.get(2)?,
+        status: row.get(3)?,
+        stats,
+        error: row.get(5)?,
     })
 }
 

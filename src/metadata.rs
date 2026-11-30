@@ -121,19 +121,19 @@ fn fallback_metadata(info: &FilenameInfo) -> BookMetadata {
 }
 
 fn parse_mobi_path(path: &Path) -> Result<Extracted> {
-    let metadata = mobi::MobiMetadata::from_path(path)
+    let book = mobi::Mobi::from_path(path)
         .with_context(|| format!("无法解析 MOBI/AZW3 元数据: {}", path.display()))?;
-    Ok(mobi_extracted(&metadata))
+    Ok(mobi_extracted(&book))
 }
 
 fn parse_mobi_bytes(bytes: &[u8]) -> Result<Extracted> {
     let mut cursor = Cursor::new(bytes);
-    let metadata =
-        mobi::MobiMetadata::from_read(&mut cursor).context("无法解析 MOBI/AZW3 元数据")?;
-    Ok(mobi_extracted(&metadata))
+    let book = mobi::Mobi::from_read(&mut cursor).context("无法解析 MOBI/AZW3 元数据")?;
+    Ok(mobi_extracted(&book))
 }
 
-fn mobi_extracted(metadata: &mobi::MobiMetadata) -> Extracted {
+fn mobi_extracted(book: &mobi::Mobi) -> Extracted {
+    let metadata = &book.metadata;
     let title = repair_mojibake(&metadata.title()).trim().to_string();
     let authors = metadata
         .author()
@@ -147,7 +147,7 @@ fn mobi_extracted(metadata: &mobi::MobiMetadata) -> Extracted {
         .description()
         .map(|value| repair_mojibake(&value).trim().to_string())
         .unwrap_or_default();
-    let isbn = metadata
+    let mut isbn = metadata
         .isbn()
         .and_then(|value| {
             extract_isbn(&value).or_else(|| {
@@ -156,6 +156,9 @@ fn mobi_extracted(metadata: &mobi::MobiMetadata) -> Extracted {
             })
         })
         .unwrap_or_default();
+    if isbn.is_empty() {
+        isbn = mobi_content_isbn(book).unwrap_or_default();
+    }
     let pub_date = metadata
         .publish_date()
         .map(|value| value.trim().to_string())
@@ -173,6 +176,236 @@ fn mobi_extracted(metadata: &mobi::MobiMetadata) -> Extracted {
         cover: None,
         page_count: 0,
     }
+}
+
+const MOBI_MAX_TEXT_BYTES: usize = 32 * 1024 * 1024;
+
+fn mobi_content_isbn(book: &mobi::Mobi) -> Option<String> {
+    let compression = book.compression();
+    let records = book.raw_records();
+    let all = records.records();
+    let record_count = book.metadata.palmdoc.record_count as usize;
+    let start = 1usize;
+    let end = if record_count > 0 {
+        start.saturating_add(record_count)
+    } else {
+        book.metadata.mobi.first_non_book_index as usize
+    };
+    let end = end.min(all.len()).max(start);
+    let mut huff = if compression == mobi::headers::Compression::Huff {
+        Some(MobiHuffDecoder::from_book(book)?)
+    } else {
+        None
+    };
+    let mut text = String::new();
+    let mut total = 0usize;
+    for record in all.iter().take(end).skip(start) {
+        let data = match compression {
+            mobi::headers::Compression::No => record.content.to_vec(),
+            mobi::headers::Compression::PalmDoc => decompress_palmdoc(record.content),
+            mobi::headers::Compression::Huff => huff
+                .as_mut()
+                .map(|decoder| decoder.decompress(record.content))
+                .unwrap_or_default(),
+        };
+        total = total.saturating_add(data.len());
+        let decoded = decode_mobi_text(&data, book.text_encoding());
+        if let Some(isbn) = find_isbn_in_text(&decoded) {
+            return Some(isbn);
+        }
+        text.push_str(&decoded);
+        if total >= MOBI_MAX_TEXT_BYTES {
+            break;
+        }
+    }
+    find_isbn_in_text(&text)
+}
+
+fn decode_mobi_text(bytes: &[u8], encoding: mobi::headers::TextEncoding) -> String {
+    match encoding {
+        mobi::headers::TextEncoding::CP1252 => {
+            let (text, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
+            text.into_owned()
+        }
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+fn decompress_palmdoc(data: &[u8]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(data.len() * 2);
+    let mut index = 0usize;
+    while index < data.len() {
+        let byte = data[index];
+        index += 1;
+        if byte == 0 {
+            output.push(0);
+        } else if byte <= 8 {
+            let end = (index + byte as usize).min(data.len());
+            output.extend_from_slice(&data[index..end]);
+            index = end;
+        } else if byte <= 0x7f {
+            output.push(byte);
+        } else if byte <= 0xbf {
+            let Some(next) = data.get(index) else {
+                break;
+            };
+            index += 1;
+            let pair = ((byte as u16) << 8) | *next as u16;
+            let distance = ((pair & 0x3fff) >> 3) as usize;
+            let length = (pair & 0x7) as usize + 3;
+            if distance == 0 || distance > output.len() {
+                break;
+            }
+            for _ in 0..length {
+                let value = output[output.len() - distance];
+                output.push(value);
+            }
+        } else {
+            output.push(b' ');
+            output.push(byte ^ 0x80);
+        }
+    }
+    output
+}
+
+struct MobiHuffDecoder {
+    table1: [(bool, u8, u32); 256],
+    table2: Vec<(u32, u32)>,
+    dictionary: Vec<(Vec<u8>, bool)>,
+}
+
+impl MobiHuffDecoder {
+    fn from_book(book: &mobi::Mobi) -> Option<Self> {
+        let records = book.raw_records();
+        let all = records.records();
+        let huff_start = book.metadata.mobi.first_huff_record as usize;
+        let huff_count = book.metadata.mobi.huff_record_count as usize;
+        if huff_count == 0 || huff_start >= all.len() {
+            return None;
+        }
+        let huff = all.get(huff_start)?.content;
+        if huff.len() < 16 || &huff[..4] != b"HUFF" {
+            return None;
+        }
+        let offset1 = be_u32(huff, 8)? as usize;
+        let offset2 = be_u32(huff, 12)? as usize;
+        let mut table1 = [(false, 0u8, 0u32); 256];
+        for (index, entry) in table1.iter_mut().enumerate() {
+            let value = be_u32(huff, offset1.checked_add(index * 4)?)?;
+            *entry = ((value & 0x80) != 0, (value & 0x1f) as u8, value >> 8);
+        }
+        let mut table2 = vec![(0u32, 0u32); 33];
+        for (code_len, entry) in table2.iter_mut().enumerate().skip(1) {
+            let offset = offset2.checked_add((code_len - 1) * 8)?;
+            *entry = (be_u32(huff, offset)?, be_u32(huff, offset + 4)?);
+        }
+
+        let mut dictionary = Vec::new();
+        for index in 1..huff_count {
+            let Some(record) = all.get(huff_start + index) else {
+                break;
+            };
+            let cdic = record.content;
+            if cdic.len() < 16 || &cdic[..4] != b"CDIC" {
+                continue;
+            }
+            let length = be_u32(cdic, 4)? as usize;
+            let num_entries = be_u32(cdic, 8)?;
+            let code_length = be_u32(cdic, 12)?;
+            if code_length == 0 || code_length >= 31 {
+                return None;
+            }
+            let count = (1u32 << code_length)
+                .min(num_entries.saturating_sub(dictionary.len() as u32))
+                as usize;
+            let buffer = cdic.get(length..)?;
+            for entry in 0..count {
+                let offset = be_u16(buffer, entry * 2)? as usize;
+                let value = be_u16(buffer, offset)?;
+                let value_len = (value & 0x7fff) as usize;
+                let start = offset + 2;
+                let end = start.checked_add(value_len)?;
+                dictionary.push((buffer.get(start..end)?.to_vec(), (value & 0x8000) != 0));
+            }
+        }
+        if dictionary.is_empty() {
+            return None;
+        }
+        Some(Self {
+            table1,
+            table2,
+            dictionary,
+        })
+    }
+
+    fn decompress(&mut self, data: &[u8]) -> Vec<u8> {
+        self.decompress_with_depth(data, 0)
+    }
+
+    fn decompress_with_depth(&mut self, data: &[u8], depth: usize) -> Vec<u8> {
+        if depth > 8 {
+            return Vec::new();
+        }
+        let bit_length = data.len() * 8;
+        let mut output = Vec::new();
+        let mut position = 0usize;
+        while position < bit_length {
+            let bits = read32_bits(data, position);
+            let (found, mut code_len, mut value) = self.table1[(bits >> 24) as usize];
+            if code_len == 0 {
+                break;
+            }
+            if !found {
+                while code_len < 32 {
+                    if (bits >> (32 - code_len as u32)) >= self.table2[code_len as usize].0 {
+                        break;
+                    }
+                    code_len += 1;
+                }
+                value = self.table2[code_len as usize].1;
+            }
+            position += code_len as usize;
+            if position > bit_length {
+                break;
+            }
+            let code = value.wrapping_sub(bits >> (32 - code_len as u32)) as usize;
+            let Some((bytes, decompressed)) = self.dictionary.get(code).cloned() else {
+                break;
+            };
+            let expanded = if decompressed {
+                bytes
+            } else {
+                let expanded = self.decompress_with_depth(&bytes, depth + 1);
+                if let Some(entry) = self.dictionary.get_mut(code) {
+                    *entry = (expanded.clone(), true);
+                }
+                expanded
+            };
+            output.extend_from_slice(&expanded);
+        }
+        output
+    }
+}
+
+fn read32_bits(data: &[u8], from: usize) -> u32 {
+    let start = from / 8;
+    let end = from + 32;
+    let end_byte = end / 8;
+    let mut bits = 0u128;
+    for index in start..=end_byte {
+        bits = (bits << 8) | *data.get(index).unwrap_or(&0) as u128;
+    }
+    ((bits >> (8 - (end & 7))) & 0xffff_ffff) as u32
+}
+
+fn be_u16(data: &[u8], offset: usize) -> Option<u16> {
+    let bytes = data.get(offset..offset + 2)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+
+fn be_u32(data: &[u8], offset: usize) -> Option<u32> {
+    let bytes = data.get(offset..offset + 4)?;
+    Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
 fn mobi_language(language: mobi::headers::Language) -> String {

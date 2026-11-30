@@ -12,6 +12,7 @@ use llibrary::config::Config;
 use llibrary::covers::CoverStore;
 use llibrary::crypto::SecretBox;
 use llibrary::db::Db;
+use llibrary::isbn_update::{IsbnUpdater, IsbnUpdaterHandle};
 use llibrary::models::{SourceKind, WebDavCredentials};
 use llibrary::opac;
 use llibrary::scanner::{spawn_cron, spawn_source_cron, Scanner, ScannerHandle};
@@ -55,6 +56,8 @@ enum Command {
         #[arg(long, default_value = "missing", value_parser = ["missing", "all"])]
         scope: String,
     },
+    /// 从文件内容补全缺失的 ISBN
+    Isbn,
     /// 生成 Argon2 密码哈希
     HashPassword { password: String },
 }
@@ -98,6 +101,7 @@ async fn main() -> Result<()> {
         Command::Sources { command } => sources(command).await,
         Command::Reclassify => reclassify().await,
         Command::Classify { scope } => classify(scope).await,
+        Command::Isbn => isbn().await,
         Command::HashPassword { password } => {
             println!("{}", auth::hash_password(&password)?);
             Ok(())
@@ -141,6 +145,8 @@ async fn serve() -> Result<()> {
     }
     let classifier = Classifier::new(db.clone(), opac::load_sources())?;
     let classifier_handle = ClassifierHandle::spawn(classifier);
+    let isbn_updater =
+        IsbnUpdaterHandle::spawn(IsbnUpdater::new(db.clone(), config.secret.clone()));
     let db_for_classification = db.clone();
     let state = AppState {
         config: Arc::new(config.clone()),
@@ -148,6 +154,7 @@ async fn serve() -> Result<()> {
         auth,
         scanner: scanner_handle,
         classifier: classifier_handle,
+        isbn_updater,
         covers,
         static_dir: PathBuf::from("static"),
     };
@@ -241,6 +248,17 @@ async fn classify(scope: String) -> Result<()> {
     let scope = ClassifyScope::parse(&scope).context("未知分类范围")?;
     let classifier = Classifier::new(db, opac::load_sources())?;
     let run = classifier.run(scope).await?;
+    println!("{}", serde_json::to_string_pretty(&run)?);
+    Ok(())
+}
+
+async fn isbn() -> Result<()> {
+    init_tracing();
+    let config = Config::from_env()?;
+    config.ensure_dirs()?;
+    let db = Db::open(&config.db_path)?;
+    let updater = IsbnUpdater::new(db, config.secret.clone());
+    let run = updater.run().await?;
     println!("{}", serde_json::to_string_pretty(&run)?);
     Ok(())
 }

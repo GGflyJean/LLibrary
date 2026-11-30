@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}ISBN 补全 - LLibrary{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>补全缺失 ISBN</h1>
+  <a href="/">返回书库</a>
+</div>
+<p class="muted">
+  后台扫描所有缺少 ISBN 的作品，从同名文件的 OPF、EXTH、正文/CIP 页和 MOBI/AZW3 文本中提取 ISBN；
+  只填空值，不覆盖已有 ISBN。任务结果区分成功、失败和无法提取。
+</p>
+
+{% if running %}
+<div class="banner">
+  正在补全 ISBN：{{ progress_processed() }}/{{ progress_total() }}
+  · 成功 {{ progress_updated() }} · 失败 {{ progress_failed() }} · 无法提取 {{ progress_unable() }}
+  {% if !progress_current().is_empty() %} · 当前：{{ progress_current() }}{% endif %}
+</div>
+{% endif %}
+
+<div class="actions classify-actions">
+  <form method="post" action="/isbn" class="inline">
+    <button type="submit">补全缺失 ISBN</button>
+  </form>
+</div>
+
+<h2>最近任务</h2>
+<table class="files">
+  <thead>
+    <tr>
+      <th>ID</th><th>状态</th><th>开始</th><th>结束</th>
+      <th>总缺失</th><th>已处理</th><th>成功</th><th>失败</th><th>无法提取</th><th>跳过</th><th>耗时</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for run in runs %}
+    <tr>
+      <td>{{ run.id }}</td>
+      <td>{{ run.status }}</td>
+      <td>{{ run.started_at }}</td>
+      <td>{{ run.finished_label() }}</td>
+      <td>{{ run.stats.total }}</td>
+      <td>{{ run.stats.processed }}</td>
+      <td>{{ run.stats.updated }}</td>
+      <td>{{ run.stats.failed }}</td>
+      <td>{{ run.stats.unable }}</td>
+      <td>{{ run.stats.skipped }}</td>
+      <td>{{ run.stats.duration_ms }} ms</td>
+    </tr>
+    {% if !run.error_label().is_empty() %}
+    <tr><td colspan="11" class="error">{{ run.error_label() }}</td></tr>
+    {% endif %}
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if running %}
+<script>
+  setTimeout(function () { window.location.reload(); }, 3000);
+</script>
+{% endif %}
+{% endblock %}

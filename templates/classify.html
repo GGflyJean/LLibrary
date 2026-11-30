@@ -15,6 +15,29 @@
   正在分类（{{ progress_scope() }}）：{{ progress_source() }} · {{ progress_processed() }}/{{ progress_total() }}
   · 已更新 {{ progress_updated() }} · 未命中 {{ progress_missed() }} · 错误 {{ progress_errors() }}
 </div>
+<form method="post" action="/classify/cancel" class="inline">
+  <button type="submit" class="danger">停止任务</button>
+</form>
+{% if !progress_sources().is_empty() %}
+<table class="files">
+  <thead>
+    <tr><th>源</th><th>请求</th><th>命中</th><th>未命中</th><th>错误</th><th>缓存</th><th>跳过</th></tr>
+  </thead>
+  <tbody>
+  {% for source in progress_sources() %}
+    <tr>
+      <td>{{ source.name }}</td>
+      <td>{{ source.requested }}</td>
+      <td>{{ source.hits }}</td>
+      <td>{{ source.misses }}</td>
+      <td>{{ source.errors }}</td>
+      <td>{{ source.cached }}</td>
+      <td>{{ source.skipped }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
 {% endif %}
 
 <div class="actions classify-actions">
@@ -45,6 +68,7 @@
   {% endfor %}
   </tbody>
 </table>
+<p class="muted">不同馆的检索参数可能变化；若某个源长期错误，可在 OPAC_SOURCES_FILE 中替换 URL 或设置 enabled=false。连续失败 3 次的源会在本轮任务中自动停用。</p>
 {% endif %}
 
 <h2>最近分类任务</h2>
@@ -77,6 +101,29 @@
   {% endfor %}
   </tbody>
 </table>
+
+{% if !latest_sources.is_empty() %}
+<h2>最近一次任务的源统计</h2>
+<table class="files">
+  <thead>
+    <tr><th>ID</th><th>名称</th><th>请求</th><th>命中</th><th>未命中</th><th>错误</th><th>缓存</th><th>跳过</th></tr>
+  </thead>
+  <tbody>
+  {% for source in latest_sources %}
+    <tr>
+      <td>{{ source.id }}</td>
+      <td>{{ source.name }}</td>
+      <td>{{ source.requested }}</td>
+      <td>{{ source.hits }}</td>
+      <td>{{ source.misses }}</td>
+      <td>{{ source.errors }}</td>
+      <td>{{ source.cached }}</td>
+      <td>{{ source.skipped }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
 
 {% if running %}
 <script>

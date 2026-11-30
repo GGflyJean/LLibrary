@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
@@ -8,6 +10,8 @@ use crate::clc;
 use crate::db::Db;
 use crate::models::{ClassifyCandidate, ClassifyProgress, ClassifyRun, ClassifyStats};
 use crate::opac::{OpacClient, OpacHit, OpacSource};
+
+const SOURCE_ERROR_LIMIT: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClassifyScope {
@@ -44,6 +48,7 @@ pub struct Classifier {
     client: Arc<OpacClient>,
     progress: Arc<RwLock<Option<ClassifyProgress>>>,
     job_lock: Arc<Mutex<()>>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl Classifier {
@@ -55,7 +60,12 @@ impl Classifier {
             client: Arc::new(client),
             progress: Arc::new(RwLock::new(None)),
             job_lock: Arc::new(Mutex::new(())),
+            cancel: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
     }
 
     pub fn sources(&self) -> Vec<OpacSource> {
@@ -68,6 +78,7 @@ impl Classifier {
 
     pub async fn run(&self, scope: ClassifyScope) -> Result<ClassifyRun> {
         let _guard = self.job_lock.lock().await;
+        self.cancel.store(false, Ordering::SeqCst);
         let started = Instant::now();
         let candidates = self
             .db
@@ -102,6 +113,7 @@ impl Classifier {
             missed: 0,
             errors: 0,
             source: String::new(),
+            sources: Default::default(),
         }));
 
         if candidates.is_empty() {
@@ -123,15 +135,19 @@ impl Classifier {
         }
 
         let stats_shared = Arc::new(Mutex::new(stats.clone()));
+        let health = Arc::new(Mutex::new(HashMap::new()));
         let mut set = tokio::task::JoinSet::new();
-        for (source, shard) in self.sources.iter().cloned().zip(shards) {
+        for (index, shard) in shards.into_iter().enumerate() {
             if shard.is_empty() {
                 continue;
             }
             let job = ShardJob {
                 db: self.db.clone(),
                 client: self.client.clone(),
-                source,
+                sources: self.sources.clone(),
+                assigned: index,
+                health: health.clone(),
+                cancel: self.cancel.clone(),
                 run_id,
                 scope,
                 progress: self.progress.clone(),
@@ -153,7 +169,10 @@ impl Classifier {
 
         let mut stats = stats_shared.lock().await.clone();
         stats.duration_ms = started.elapsed().as_millis();
-        let status = if stats.errors > 0 {
+        let cancelled = self.cancel.load(Ordering::SeqCst);
+        let status = if cancelled {
+            "cancelled"
+        } else if stats.errors > 0 {
             "completed_with_errors"
         } else {
             "completed"
@@ -180,14 +199,23 @@ impl Classifier {
 
 enum LookupOutcome {
     Updated { refined: bool, cached: bool },
-    Unchanged,
+    Unchanged { cached: bool },
     Missed,
+}
+
+#[derive(Default)]
+struct SourceHealth {
+    consecutive_errors: usize,
+    blocked: bool,
 }
 
 struct ShardJob {
     db: Db,
     client: Arc<OpacClient>,
-    source: OpacSource,
+    sources: Arc<Vec<OpacSource>>,
+    assigned: usize,
+    health: Arc<Mutex<HashMap<String, SourceHealth>>>,
+    cancel: Arc<AtomicBool>,
     run_id: i64,
     scope: ClassifyScope,
     progress: Arc<RwLock<Option<ClassifyProgress>>>,
@@ -198,7 +226,10 @@ async fn process_shard(job: ShardJob, shard: Vec<ClassifyCandidate>) -> Vec<Stri
     let ShardJob {
         db,
         client,
-        source,
+        sources,
+        assigned,
+        health,
+        cancel,
         run_id,
         scope,
         progress,
@@ -206,11 +237,44 @@ async fn process_shard(job: ShardJob, shard: Vec<ClassifyCandidate>) -> Vec<Stri
     } = job;
     let mut errors = Vec::new();
     for candidate in shard {
-        let outcome = lookup_one(&db, &client, &source, &candidate).await;
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let start = assigned % sources.len();
+        let mut outcome: Option<Result<LookupOutcome>> = None;
+        let mut last_source = String::new();
+        for offset in 0..sources.len() {
+            let index = (start + offset) % sources.len();
+            let source = &sources[index];
+            if is_blocked(&health, &source.id).await {
+                let mut guard = stats.lock().await;
+                guard.sources.entry(source.id.clone()).or_default().skipped += 1;
+                continue;
+            }
+            last_source = source.name.clone();
+            let result = lookup_one(&db, &client, source, &candidate).await;
+            record_source_result(&stats, &source.id, &result).await;
+            match result {
+                Ok(value) => {
+                    reset_health(&health, &source.id).await;
+                    outcome = Some(Ok(value));
+                    break;
+                }
+                Err(error) => {
+                    if record_health_error(&health, &source.id).await {
+                        tracing::warn!(source = %source.id, "OPAC 源连续失败，已在本轮停用");
+                    }
+                    if errors.len() < 20 {
+                        errors.push(format!("{} {}: {error}", source.id, candidate.isbn));
+                    }
+                }
+            }
+        }
+
         let mut guard = stats.lock().await;
         guard.processed += 1;
         match outcome {
-            Ok(LookupOutcome::Updated { refined, cached }) => {
+            Some(Ok(LookupOutcome::Updated { refined, cached })) => {
                 guard.updated += 1;
                 if refined {
                     guard.refined += 1;
@@ -219,12 +283,21 @@ async fn process_shard(job: ShardJob, shard: Vec<ClassifyCandidate>) -> Vec<Stri
                     guard.cached += 1;
                 }
             }
-            Ok(LookupOutcome::Unchanged) => guard.unchanged += 1,
-            Ok(LookupOutcome::Missed) => guard.missed += 1,
-            Err(error) => {
+            Some(Ok(LookupOutcome::Unchanged { cached })) => {
+                guard.unchanged += 1;
+                if cached {
+                    guard.cached += 1;
+                }
+            }
+            Some(Ok(LookupOutcome::Missed)) => guard.missed += 1,
+            Some(Err(_)) | None => {
                 guard.errors += 1;
                 if errors.len() < 20 {
-                    errors.push(format!("{} {}: {error}", source.id, candidate.isbn));
+                    if last_source.is_empty() {
+                        errors.push(format!("{}: 没有可用的 OPAC 源", candidate.isbn));
+                    } else {
+                        errors.push(format!("{}: 所有可用 OPAC 源均失败", candidate.isbn));
+                    }
                 }
             }
         }
@@ -240,11 +313,71 @@ async fn process_shard(job: ShardJob, shard: Vec<ClassifyCandidate>) -> Vec<Stri
                 updated: snapshot.updated,
                 missed: snapshot.missed,
                 errors: snapshot.errors,
-                source: source.name.clone(),
+                source: if last_source.is_empty() {
+                    "无可用 OPAC 源".to_string()
+                } else {
+                    last_source
+                },
+                sources: snapshot.sources.clone(),
             });
         }
     }
     errors
+}
+
+async fn record_source_result(
+    stats: &Arc<Mutex<ClassifyStats>>,
+    source_id: &str,
+    result: &Result<LookupOutcome>,
+) {
+    let mut guard = stats.lock().await;
+    let stat = guard.sources.entry(source_id.to_string()).or_default();
+    stat.requested += 1;
+    match result {
+        Ok(LookupOutcome::Updated { cached, .. }) => {
+            stat.hits += 1;
+            if *cached {
+                stat.cached += 1;
+            }
+        }
+        Ok(LookupOutcome::Unchanged { cached }) => {
+            stat.hits += 1;
+            if *cached {
+                stat.cached += 1;
+            }
+        }
+        Ok(LookupOutcome::Missed) => stat.misses += 1,
+        Err(_) => stat.errors += 1,
+    }
+}
+
+async fn is_blocked(health: &Arc<Mutex<HashMap<String, SourceHealth>>>, source_id: &str) -> bool {
+    health
+        .lock()
+        .await
+        .get(source_id)
+        .map(|health| health.blocked)
+        .unwrap_or(false)
+}
+
+async fn reset_health(health: &Arc<Mutex<HashMap<String, SourceHealth>>>, source_id: &str) {
+    if let Some(entry) = health.lock().await.get_mut(source_id) {
+        entry.consecutive_errors = 0;
+        entry.blocked = false;
+    }
+}
+
+async fn record_health_error(
+    health: &Arc<Mutex<HashMap<String, SourceHealth>>>,
+    source_id: &str,
+) -> bool {
+    let mut guard = health.lock().await;
+    let entry = guard.entry(source_id.to_string()).or_default();
+    entry.consecutive_errors += 1;
+    if entry.consecutive_errors >= SOURCE_ERROR_LIMIT {
+        entry.blocked = true;
+    }
+    entry.blocked
 }
 
 async fn lookup_one(
@@ -272,7 +405,7 @@ async fn lookup_one(
         hit.label.trim().to_string()
     };
     if !clc::should_replace_code(&candidate.clc_code, &code) {
-        return Ok(LookupOutcome::Unchanged);
+        return Ok(LookupOutcome::Unchanged { cached });
     }
     let refined = !candidate.clc_code.trim().is_empty()
         && candidate.clc_code.trim() != clc::UNCLASSIFIED_CODE;
@@ -280,7 +413,7 @@ async fn lookup_one(
     if changed {
         Ok(LookupOutcome::Updated { refined, cached })
     } else {
-        Ok(LookupOutcome::Unchanged)
+        Ok(LookupOutcome::Unchanged { cached })
     }
 }
 
@@ -321,6 +454,10 @@ impl ClassifierHandle {
 
     pub fn sources(&self) -> Vec<OpacSource> {
         self.classifier.sources()
+    }
+
+    pub fn cancel(&self) {
+        self.classifier.cancel();
     }
 
     pub async fn run_now(&self, scope: ClassifyScope) -> Result<ClassifyRun> {
@@ -406,6 +543,42 @@ mod tests {
 
         let cached = db.get_opac_hit("9787559838179", "a").unwrap();
         assert!(cached.is_some());
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_another_source_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path().join("db.sqlite")).unwrap();
+        insert_work(&db, "9787559838179", "");
+        insert_work(&db, "9787101000000", "");
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/a"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/b"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("<td>中图法分类号</td><td>I247.5</td>"),
+            )
+            .mount(&server)
+            .await;
+
+        let classifier = Classifier::new(
+            db.clone(),
+            vec![
+                source("a", format!("{}/a?isbn={{isbn}}", server.uri())),
+                source("b", format!("{}/b?isbn={{isbn}}", server.uri())),
+            ],
+        )
+        .unwrap();
+        let run = classifier.run(ClassifyScope::All).await.unwrap();
+        assert_eq!(run.status, "completed");
+        assert_eq!(run.stats.updated, 2);
+        assert!(run.stats.sources.get("a").unwrap().errors >= 1);
+        assert!(run.stats.sources.get("b").unwrap().hits >= 1);
     }
 
     #[test]

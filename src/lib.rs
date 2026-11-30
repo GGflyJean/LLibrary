@@ -5,6 +5,7 @@ pub mod config;
 pub mod covers;
 pub mod crypto;
 pub mod db;
+pub mod isbn_update;
 pub mod metadata;
 pub mod models;
 pub mod opac;

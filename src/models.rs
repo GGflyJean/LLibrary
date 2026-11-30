@@ -69,6 +69,16 @@ pub struct ScanReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SourceStat {
+    pub requested: usize,
+    pub hits: usize,
+    pub misses: usize,
+    pub errors: usize,
+    pub cached: usize,
+    pub skipped: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ClassifyStats {
     pub total: usize,
     pub processed: usize,
@@ -79,6 +89,8 @@ pub struct ClassifyStats {
     pub cached: usize,
     pub errors: usize,
     pub duration_ms: u128,
+    #[serde(default)]
+    pub sources: std::collections::BTreeMap<String, SourceStat>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,6 +104,8 @@ pub struct ClassifyProgress {
     pub missed: usize,
     pub errors: usize,
     pub source: String,
+    #[serde(default)]
+    pub sources: std::collections::BTreeMap<String, SourceStat>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +127,56 @@ impl ClassifyRun {
     pub fn error_label(&self) -> String {
         self.error.clone().unwrap_or_default()
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct IsbnUpdateStats {
+    pub total: usize,
+    pub processed: usize,
+    pub updated: usize,
+    pub failed: usize,
+    pub unable: usize,
+    pub skipped: usize,
+    pub errors: usize,
+    pub duration_ms: u128,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IsbnUpdateProgress {
+    pub run_id: i64,
+    pub processed: usize,
+    pub total: usize,
+    pub updated: usize,
+    pub failed: usize,
+    pub unable: usize,
+    pub current: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IsbnUpdateRun {
+    pub id: i64,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub status: String,
+    pub stats: IsbnUpdateStats,
+    pub error: Option<String>,
+}
+
+impl IsbnUpdateRun {
+    pub fn finished_label(&self) -> String {
+        self.finished_at.clone().unwrap_or_else(|| "-".to_string())
+    }
+
+    pub fn error_label(&self) -> String {
+        self.error.clone().unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct IsbnCandidate {
+    pub id: i64,
+    pub title: String,
+    pub isbn: String,
 }
 
 #[derive(Debug, Clone)]

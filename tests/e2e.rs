@@ -13,6 +13,7 @@ use llibrary::classifier::{Classifier, ClassifierHandle};
 use llibrary::config::Config;
 use llibrary::covers::CoverStore;
 use llibrary::db::Db;
+use llibrary::isbn_update::{IsbnUpdater, IsbnUpdaterHandle};
 use llibrary::models::{SourceKind, WorkFilter};
 use llibrary::scanner::{Scanner, ScannerHandle};
 use llibrary::web::{router, AppState};
@@ -98,12 +99,14 @@ async fn scan_search_detail_opds_range() -> Result<()> {
     let handle = ScannerHandle::spawn(Scanner::new(db.clone(), covers.clone(), None));
     let classifier =
         ClassifierHandle::spawn(Classifier::new(db.clone(), Vec::new()).expect("classifier"));
+    let isbn_updater = IsbnUpdaterHandle::spawn(IsbnUpdater::new(db.clone(), None));
     let state = AppState {
         config: Arc::new(config),
         db,
         auth,
         scanner: handle,
         classifier,
+        isbn_updater,
         covers,
         static_dir: PathBuf::from("static"),
     };
