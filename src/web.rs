@@ -574,6 +574,7 @@ pub fn router(state: AppState) -> Router {
                 .post(add_bookmark)
                 .delete(remove_bookmark),
         )
+        .route("/api/bookmarks/{id}/record", post(record_bookmark))
         .route("/health", get(health))
         .nest_service("/static", ServeDir::new(static_dir))
         .with_state(state)
@@ -2155,6 +2156,32 @@ async fn add_bookmark(
     }
 }
 
+async fn record_bookmark(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(input): Json<BookmarkInput>,
+) -> Response {
+    if let Some(response) = require_api(&state, &headers) {
+        return response;
+    }
+    if input.locator.len() > 2048 {
+        return (StatusCode::BAD_REQUEST, "阅读定位信息过长").into_response();
+    }
+    let db = state.db.clone();
+    let format = input.format;
+    let locator = input.locator;
+    let percent = input.percent;
+    let file_id = input.file_id;
+    match blocking(move || db.update_bookmark_location(id, file_id, &format, &locator, percent))
+        .await
+    {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => not_found(),
+        Err(error) => internal(error),
+    }
+}
+
 async fn remove_bookmark(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2745,13 +2772,31 @@ mod tests {
         assert_eq!(response.status(), StatusCode::CREATED);
         assert!(body_text(response).await.contains("\"name\":\"default\""));
 
+        let body = format!(
+            r#"{{"file_id":{file},"format":"epub","locator":"epubcfi(/6/10!/4/2/8)","percent":0.8}}"#
+        );
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/bookmarks/1/record")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
         let response = app
             .clone()
             .oneshot(request(&format!("/api/bookmarks/{work}"), false))
             .await
             .unwrap();
         let body = body_text(response).await;
-        assert!(body.contains("epubcfi(/6/4!/4/2/2)"));
+        assert!(body.contains("epubcfi(/6/10!/4/2/8)"));
+        assert!(!body.contains("epubcfi(/6/4!/4/2/2)"));
 
         let response = app
             .clone()
@@ -3147,6 +3192,10 @@ mod tests {
         assert!(body.contains("id=\"reader-pages\""));
         assert!(body.contains("reader-zoom-in"));
         assert!(body.contains("reader-jump"));
+        assert!(body.contains("reader-landscape"));
+        assert!(body.contains("reader-portrait"));
+        assert!(body.contains("reader-panels.js"));
+        assert!(body.contains("reader-orientation.js"));
 
         let response = app
             .clone()
@@ -3159,6 +3208,8 @@ mod tests {
             "/static/pdfjs/pdf.min.js",
             "/static/pdfjs/pdf.worker.min.js",
             "/static/reader-kindle.js",
+            "/static/reader-panels.js",
+            "/static/reader-orientation.js",
             "/static/foliate/view.js",
             "/static/foliate/mobi.js",
             "/static/foliate/paginator.js",

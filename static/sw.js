@@ -1,4 +1,4 @@
-const CACHE = 'llibrary-v18';
+const CACHE = 'llibrary-v19';
 const ASSETS = [
   '/static/style.css',
   '/static/progress.js',
@@ -16,6 +16,8 @@ const ASSETS = [
   '/static/reader-txt.js',
   '/static/reader-kindle.js',
   '/static/reader-settings.js',
+  '/static/reader-panels.js',
+  '/static/reader-orientation.js',
   '/static/bookmarks.js',
   '/static/foliate/view.js',
   '/static/foliate/mobi.js',

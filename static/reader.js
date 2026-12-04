@@ -43,6 +43,8 @@
 
     const frame = document.createElement('iframe');
     frame.title = title || '阅读';
+    frame.setAttribute('allow', 'fullscreen');
+    frame.setAttribute('allowfullscreen', '');
     frame.src = url;
 
     overlay.append(frame, close);

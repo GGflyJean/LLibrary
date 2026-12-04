@@ -793,6 +793,27 @@ impl Db {
         Ok(changed > 0)
     }
 
+    pub fn update_bookmark_location(
+        &self,
+        id: i64,
+        file_id: i64,
+        format: &str,
+        locator: &str,
+        percent: f64,
+    ) -> Result<bool> {
+        let percent = if percent.is_finite() {
+            percent.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let conn = self.connection()?;
+        let changed = conn.execute(
+            "UPDATE bookmarks SET file_id = ?1, format = ?2, locator = ?3, percent = ?4 WHERE id = ?5",
+            params![file_id, format, locator, percent, id],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn list_shelves(&self) -> Result<Vec<ShelfSummary>> {
         let conn = self.connection()?;
         let mut stmt = conn.prepare(

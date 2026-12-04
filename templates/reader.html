@@ -4,13 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ title }}</title>
-  <link rel="stylesheet" href="/static/reader.css?v=18">
+  <link rel="stylesheet" href="/static/reader.css?v=19">
 </head>
 <body class="reader-page" data-back-url="{{ back_url }}" data-work-id="{{ work_id }}" data-file-id="{{ file_id }}">
   <header class="reader-header">
     <span class="reader-title">{{ title }}</span>
     <span class="reader-top-actions">
       <a href="{{ download_url }}">下载</a>
+      <button type="button" id="reader-landscape" title="锁定横屏">横屏</button>
+      <button type="button" id="reader-portrait" title="锁定竖屏">竖屏</button>
+      <span id="reader-orientation-status" class="reader-status" role="status" hidden></span>
       <button type="button" id="reader-back">返回书库</button>
       <button type="button" id="reader-settings-toggle">设置</button>
       <button type="button" id="reader-close">关闭</button>
@@ -110,8 +113,8 @@
     </label>
   </div>
 
-  <script src="/static/reader-settings.js?v=18"></script>
-  <script src="/static/bookmarks.js?v=18"></script>
+  <script src="/static/reader-settings.js?v=19"></script>
+  <script src="/static/bookmarks.js?v=19"></script>
 
   {% if has_toc %}
   <aside id="reader-toc" class="reader-toc" hidden>
@@ -123,7 +126,7 @@
   </aside>
   {% endif %}
 
-  <script src="/static/progress.js?v=18"></script>
+  <script src="/static/progress.js?v=19"></script>
 
   {% if is_epub %}
   <div class="kindle-reader">
@@ -318,6 +321,8 @@
           localStorage.setItem(key, location.start.cfi);
           const percent = pagingReady ? percentOf(location) : 0;
           if (pagingReady) updatePage(location);
+          updateCurrentSection(location);
+          updateTocActive();
           if (window.llibraryProgress) {
             window.llibraryProgress.save('epub', location.start.cfi, percent);
           }
@@ -355,12 +360,56 @@
 
       const tocPanel = document.getElementById('reader-toc');
       const tocList = document.getElementById('reader-toc-list');
-      document.getElementById('reader-toc-toggle').addEventListener('click', function () {
-        tocPanel.hidden = false;
-      });
-      document.getElementById('reader-toc-close').addEventListener('click', function () {
-        tocPanel.hidden = true;
-      });
+      let tocLinks = [];
+      let tocCurrentLink = null;
+      let currentSectionHref = '';
+
+      function tocPath(href) {
+        if (!href) return '';
+        let value = String(href).split('#')[0];
+        try { value = decodeURIComponent(value); } catch (error) { /* ignore */ }
+        return value.replace(/^\.?\//, '');
+      }
+
+      function updateCurrentSection(location) {
+        if (!location || !location.start) return;
+        const section = book.spine && typeof location.start.index === 'number'
+          ? book.spine.get(location.start.index)
+          : null;
+        currentSectionHref = tocPath(
+          location.start.href || (section && section.href) || currentSectionHref
+        );
+      }
+
+      function updateTocActive() {
+        tocCurrentLink = null;
+        const path = currentSectionHref;
+        tocLinks.forEach(function (link) {
+          const target = link.dataset.path || '';
+          const match = target && path && (
+            target === path ||
+            path.endsWith('/' + target) ||
+            target.endsWith('/' + path)
+          );
+          link.classList.toggle('active', !!match);
+          if (match && !tocCurrentLink) tocCurrentLink = link;
+        });
+      }
+
+      function currentLocationSafely() {
+        try { return rendition.currentLocation ? rendition.currentLocation() : null; }
+        catch (error) { return null; }
+      }
+
+      function scrollToCurrentToc() {
+        updateCurrentSection(currentLocationSafely());
+        updateTocActive();
+        if (tocCurrentLink) {
+          try { tocCurrentLink.scrollIntoView({ block: 'center' }); } catch (error) { /* ignore */ }
+        }
+      }
+
+      window.llibraryOnTocOpen = scrollToCurrentToc;
 
       function buildToc(items, depth) {
         const list = document.createElement('ul');
@@ -370,10 +419,13 @@
           const link = document.createElement('a');
           link.href = '#';
           link.textContent = item.label || item.href;
+          link.dataset.path = tocPath(item.href);
+          tocLinks.push(link);
           link.addEventListener('click', function (event) {
             event.preventDefault();
             rendition.display(item.href);
-            tocPanel.hidden = true;
+            if (window.llibraryPanels) window.llibraryPanels.closeAll();
+            else if (tocPanel) tocPanel.hidden = true;
           });
           li.appendChild(link);
           if (item.subitems && item.subitems.length) {
@@ -388,11 +440,18 @@
         .then(function (navigation) {
           const toc = (navigation && navigation.toc) || [];
           tocList.innerHTML = '';
+          tocLinks = [];
+          tocCurrentLink = null;
           if (!toc.length) {
             tocList.textContent = '此文件没有目录';
             return;
           }
           tocList.appendChild(buildToc(toc, 0));
+          updateCurrentSection(currentLocationSafely());
+          updateTocActive();
+          if (tocPanel && !tocPanel.hidden) {
+            scrollToCurrentToc();
+          }
         })
         .catch(function () { tocList.textContent = '目录加载失败'; });
 
@@ -432,6 +491,9 @@
         }, { passive: true });
         doc.addEventListener('dblclick', function () {
           if (dblclickNextEnabled()) rendition.next();
+        });
+        doc.addEventListener('click', function () {
+          if (window.llibraryPanels) window.llibraryPanels.closeAll();
         });
       }
       rendition.on('rendered', function (section, view) {
@@ -490,7 +552,7 @@
     <div id="pdf-status" class="pdf-status">正在加载 PDF…</div>
   </div>
   <script src="/static/pdfjs/pdf.min.js"></script>
-  <script src="/static/reader-pdf.js?v=18"></script>
+  <script src="/static/reader-pdf.js?v=19"></script>
   {% endif %}
 
   {% if is_txt %}
@@ -498,7 +560,7 @@
     <div id="txt-viewport" class="txt-viewport"><div id="txt-content" class="txt-content"></div></div>
     <div id="txt-status" class="kindle-status">正在加载文本…</div>
   </div>
-  <script src="/static/reader-txt.js?v=18"></script>
+  <script src="/static/reader-txt.js?v=19"></script>
   {% endif %}
 
   {% if is_kindle %}
@@ -506,7 +568,7 @@
     <foliate-view id="kindle-view"></foliate-view>
     <div id="kindle-status" class="kindle-status">正在加载电子书…</div>
   </div>
-  <script type="module" src="/static/reader-kindle.js?v=18"></script>
+  <script type="module" src="/static/reader-kindle.js?v=19"></script>
   {% endif %}
 
   {% if !supported %}
@@ -571,5 +633,7 @@
       });
     })();
   </script>
+  <script src="/static/reader-orientation.js?v=19"></script>
+  <script src="/static/reader-panels.js?v=19"></script>
 </body>
 </html>

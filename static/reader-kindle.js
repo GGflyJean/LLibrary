@@ -104,6 +104,9 @@ if (root && view) {
   let navigating = false
   let totalPages = 0
   let lastFraction = 0
+  let tocLinks = []
+  let tocCurrentLink = null
+  let currentTocHref = ''
   if (pageInput) pageInput.disabled = true
   const jumpButtonEl = document.getElementById('reader-jump')
   if (jumpButtonEl) jumpButtonEl.disabled = true
@@ -143,6 +146,37 @@ if (root && view) {
     }
   }
 
+  const attachPanelClose = () => {
+    let contents = []
+    try { contents = view.renderer?.getContents?.() || [] } catch (error) { /* ignore */ }
+    for (const entry of contents) {
+      const doc = entry && entry.doc
+      if (!doc || doc.__llibraryPanelClose) continue
+      doc.__llibraryPanelClose = true
+      doc.addEventListener('click', () => {
+        if (window.llibraryPanels) window.llibraryPanels.closeAll()
+      })
+    }
+  }
+
+  const updateTocActive = () => {
+    tocCurrentLink = null
+    for (const link of tocLinks) {
+      const match = currentTocHref && link.dataset.href === currentTocHref
+      link.classList.toggle('active', !!match)
+      if (match && !tocCurrentLink) tocCurrentLink = link
+    }
+  }
+
+  const scrollToCurrentToc = () => {
+    updateTocActive()
+    if (tocCurrentLink) {
+      try { tocCurrentLink.scrollIntoView({ block: 'center' }) } catch (error) { /* ignore */ }
+    }
+  }
+
+  window.llibraryOnTocOpen = scrollToCurrentToc
+
   const buildToc = (items, depth) => {
     const list = document.createElement('ul')
     if (depth > 0) list.className = 'reader-toc-sub'
@@ -151,9 +185,12 @@ if (root && view) {
       const link = document.createElement('a')
       link.href = '#'
       link.textContent = item.label || item.href || ''
+      link.dataset.href = item.href || ''
+      tocLinks.push(link)
       link.addEventListener('click', async (event) => {
         event.preventDefault()
-        if (tocPanel) tocPanel.hidden = true
+        if (window.llibraryPanels) window.llibraryPanels.closeAll()
+        else if (tocPanel) tocPanel.hidden = true
         await loadWithStatus(() => view.goTo(item.href))
       })
       li.appendChild(link)
@@ -171,6 +208,11 @@ if (root && view) {
       localStorage.setItem(progressKey, String(location.fraction))
       if (window.llibraryProgress)
         window.llibraryProgress.save('kindle', String(location.fraction), location.fraction)
+    }
+    attachPanelClose()
+    if (location.tocItem && location.tocItem.href) {
+      currentTocHref = location.tocItem.href
+      updateTocActive()
     }
     const loc = location.location
     if (loc && typeof loc.total === 'number' && loc.total > 0) {
@@ -240,15 +282,16 @@ if (root && view) {
     if (tocList) {
       const toc = view.book?.toc || []
       tocList.replaceChildren()
+      tocLinks = []
+      tocCurrentLink = null
       if (!toc.length) tocList.textContent = '此文件没有目录'
-      else tocList.appendChild(buildToc(toc, 0))
+      else {
+        tocList.appendChild(buildToc(toc, 0))
+        updateTocActive()
+        if (tocPanel && !tocPanel.hidden) scrollToCurrentToc()
+      }
     }
   }
-
-  const tocToggle = document.getElementById('reader-toc-toggle')
-  const tocClose = document.getElementById('reader-toc-close')
-  if (tocToggle) tocToggle.addEventListener('click', () => { if (tocPanel) tocPanel.hidden = false })
-  if (tocClose) tocClose.addEventListener('click', () => { if (tocPanel) tocPanel.hidden = true })
 
   const prev = document.getElementById('reader-prev')
   const next = document.getElementById('reader-next')

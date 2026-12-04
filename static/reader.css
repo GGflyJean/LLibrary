@@ -45,6 +45,13 @@ body.reader-page {
 .reader-actions a:hover, .reader-actions button:hover,
 .reader-top-actions a:hover, .reader-top-actions button:hover { text-decoration: underline; }
 .reader-actions button:disabled { color: #999; cursor: default; }
+.reader-actions button.active, .reader-top-actions button.active {
+  color: #23201c;
+  background: #e9e4da;
+  border-radius: 0.35rem;
+}
+.reader-status { color: #6d675f; font-size: 0.8rem; }
+.reader-status[hidden] { display: none; }
 .reader-header { order: 0; }
 .reader-footer {
   order: 2;
@@ -138,20 +145,33 @@ body.reader-page.in-overlay .reader-header { padding-left: 3.8rem; }
 .bookmark-item {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  flex-wrap: wrap;
+  gap: 0.3rem;
   margin: 0.35rem 0;
 }
-.bookmark-item .bookmark-jump {
-  flex: 1;
-  padding: 0.2rem 0;
-  border: 0;
-  background: none;
-  color: #23201c;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
+.bookmark-item .bookmark-name {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
 }
-.bookmark-item .bookmark-jump:hover { color: #3d5a80; text-decoration: underline; }
+.bookmark-item .bookmark-jump,
+.bookmark-item .bookmark-record {
+  padding: 0.1rem 0.35rem;
+  border: 1px solid #e2ddd3;
+  border-radius: 0.3rem;
+  background: #f7f5f1;
+  color: #3d5a80;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.bookmark-item .bookmark-jump:hover,
+.bookmark-item .bookmark-record:hover { border-color: #3d5a80; }
+.bookmark-item .bookmark-record:disabled { opacity: 0.6; cursor: default; }
 .bookmark-item .bookmark-delete {
   border: 0;
   background: none;
@@ -217,6 +237,11 @@ body.reader-page.in-overlay .reader-header { padding-left: 3.8rem; }
 .reader-toc-list li { margin: 0.35rem 0; }
 .reader-toc-list a { color: #23201c; text-decoration: none; }
 .reader-toc-list a:hover { color: #3d5a80; text-decoration: underline; }
+.reader-toc-list a.active {
+  color: #3d5a80;
+  font-weight: 700;
+  text-decoration: underline;
+}
 .reader-message {
   max-width: 32rem;
   margin: 3rem auto;

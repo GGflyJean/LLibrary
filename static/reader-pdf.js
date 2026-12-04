@@ -25,6 +25,8 @@
   let fitWidth = true;
   let renderTask = null;
   let cleaned = false;
+  let tocLinks = [];
+  let tocCurrentLink = null;
 
   window.__llibraryCleanup = function () {
     if (cleaned) return;
@@ -108,6 +110,7 @@
     scale = useScale;
     zoomValue.textContent = Math.round(useScale * 100) + '%';
     reader.scrollTop = 0;
+    updateTocActive();
     if (window.llibraryProgress) {
       window.llibraryProgress.save('pdf', String(target), target / pdfDoc.numPages);
     }
@@ -175,46 +178,69 @@
     resizeTimer = setTimeout(function () { goTo(currentPage); }, 200);
   });
 
-  document.getElementById('reader-toc-toggle').addEventListener('click', function () {
-    tocPanel.hidden = false;
-  });
-  document.getElementById('reader-toc-close').addEventListener('click', function () {
-    tocPanel.hidden = true;
-  });
+  function updateTocActive() {
+    tocCurrentLink = null;
+    let bestPage = 0;
+    tocLinks.forEach(function (link) {
+      link.classList.remove('active');
+      const page = Number(link.dataset.page) || 0;
+      if (page > 0 && page <= currentPage && page >= bestPage) {
+        if (page > bestPage) tocCurrentLink = link;
+        bestPage = page;
+      }
+    });
+    if (tocCurrentLink) tocCurrentLink.classList.add('active');
+  }
+
+  function scrollToCurrentToc() {
+    updateTocActive();
+    if (tocCurrentLink) {
+      try { tocCurrentLink.scrollIntoView({ block: 'center' }); } catch (error) { /* ignore */ }
+    }
+  }
+
+  window.llibraryOnTocOpen = scrollToCurrentToc;
 
   async function loadOutline() {
     try {
       const outline = await pdfDoc.getOutline();
       tocList.replaceChildren();
+      tocLinks = [];
+      tocCurrentLink = null;
       if (!outline || !outline.length) {
         tocList.textContent = '此 PDF 没有目录';
         return;
       }
-      tocList.appendChild(buildOutline(outline));
+      tocList.appendChild(await buildOutline(outline));
+      updateTocActive();
+      if (tocPanel && !tocPanel.hidden) scrollToCurrentToc();
     } catch (error) {
       tocList.textContent = '目录加载失败';
     }
   }
 
-  function buildOutline(items) {
+  async function buildOutline(items) {
     const list = document.createElement('ul');
-    items.forEach(function (item) {
+    for (const item of items) {
       const li = document.createElement('li');
       const link = document.createElement('a');
       link.href = '#';
       link.textContent = item.title || '未命名章节';
-      link.addEventListener('click', async function (event) {
+      const page = await destToPage(item.dest);
+      link.dataset.page = String(page);
+      tocLinks.push(link);
+      link.addEventListener('click', function (event) {
         event.preventDefault();
-        const page = await destToPage(item.dest);
         goTo(page);
-        tocPanel.hidden = true;
+        if (window.llibraryPanels) window.llibraryPanels.closeAll();
+        else if (tocPanel) tocPanel.hidden = true;
       });
       li.appendChild(link);
       if (item.items && item.items.length) {
-        li.appendChild(buildOutline(item.items));
+        li.appendChild(await buildOutline(item.items));
       }
       list.appendChild(li);
-    });
+    }
     return list;
   }
 

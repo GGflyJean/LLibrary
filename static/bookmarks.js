@@ -9,11 +9,9 @@
   const nameInput = document.getElementById('bookmark-name');
   const addButton = document.getElementById('bookmark-add');
   const status = document.getElementById('bookmark-status');
-  const toggle = document.getElementById('reader-bookmark-toggle');
-  const close = document.getElementById('reader-bookmarks-close');
-  const tocPanel = document.getElementById('reader-toc');
   let bookmarks = [];
   let adding = false;
+  let recording = false;
   let deleteTimer = null;
 
   function url() {
@@ -27,16 +25,18 @@
     status.dataset.kind = kind || '';
   }
 
-  function open() {
-    panel.hidden = false;
-    if (tocPanel) tocPanel.hidden = true;
-    setStatus('');
-    load();
+  function closePanel() {
+    if (window.llibraryPanels) {
+      window.llibraryPanels.closeAll();
+    } else {
+      panel.hidden = true;
+    }
   }
 
-  function closePanel() {
-    panel.hidden = true;
-  }
+  window.llibraryOnBookmarksOpen = function () {
+    setStatus('');
+    load();
+  };
 
   async function load() {
     if (list) list.textContent = '正在加载书签…';
@@ -63,11 +63,22 @@
       const row = document.createElement('div');
       row.className = 'bookmark-item';
 
+      const name = document.createElement('span');
+      name.className = 'bookmark-name';
+      name.textContent = bookmark.name || 'default';
+      name.title = bookmark.name || 'default';
+
       const jump = document.createElement('button');
       jump.type = 'button';
       jump.className = 'bookmark-jump';
-      jump.textContent = bookmark.name || 'default';
+      jump.textContent = '跳转';
       jump.addEventListener('click', function () { jumpTo(bookmark); });
+
+      const record = document.createElement('button');
+      record.type = 'button';
+      record.className = 'bookmark-record';
+      record.textContent = '记录';
+      record.addEventListener('click', function () { recordBookmark(bookmark, record); });
 
       const remove = document.createElement('button');
       remove.type = 'button';
@@ -75,7 +86,7 @@
       remove.textContent = '删除';
       remove.addEventListener('click', function () { removeBookmark(bookmark, remove); });
 
-      row.append(jump, remove);
+      row.append(name, jump, record, remove);
       list.appendChild(row);
     });
   }
@@ -176,6 +187,55 @@
     }
   }
 
+  async function recordBookmark(bookmark, button) {
+    if (recording) return;
+    recording = true;
+    if (button) {
+      button.disabled = true;
+      button.textContent = '记录中…';
+    }
+    setStatus('正在记录当前位置…');
+    try {
+      const current = await waitForLocation(3000);
+      if (!current) {
+        setStatus('当前位置暂不可用，请等阅读器加载完成后再试。', 'error');
+        return;
+      }
+      let response;
+      try {
+        response = await fetch('/api/bookmarks/' + encodeURIComponent(bookmark.id) + '/record', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            file_id: current.file_id,
+            format: current.format,
+            locator: current.locator,
+            percent: current.percent
+          })
+        });
+      } catch (error) {
+        setStatus('记录书签失败：' + (error && error.message ? error.message : '网络错误'), 'error');
+        return;
+      }
+      if (!response.ok) {
+        setStatus('记录书签失败：HTTP ' + response.status, 'error');
+        return;
+      }
+      bookmark.file_id = current.file_id;
+      bookmark.format = current.format;
+      bookmark.locator = current.locator;
+      bookmark.percent = current.percent;
+      setStatus('已记录到“' + (bookmark.name || 'default') + '”。', 'ok');
+    } finally {
+      recording = false;
+      if (button) {
+        button.disabled = false;
+        button.textContent = '记录';
+      }
+    }
+  }
+
   function resetDeleteButton(button) {
     if (!button) return;
     button.dataset.confirm = '';
@@ -220,12 +280,5 @@
     }
   }
 
-  if (toggle) toggle.addEventListener('click', open);
-  if (close) close.addEventListener('click', closePanel);
   if (form) form.addEventListener('submit', addBookmark);
-
-  document.addEventListener('click', function (event) {
-    if (!(event.target instanceof Element)) return;
-    if (event.target.closest('#reader-toc-toggle')) closePanel();
-  }, true);
 })();
