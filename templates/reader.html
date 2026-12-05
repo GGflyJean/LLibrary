@@ -2,18 +2,16 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{{ title }}</title>
-  <link rel="stylesheet" href="/static/reader.css?v=19">
+  <link rel="stylesheet" href="/static/reader.css?v=20">
 </head>
 <body class="reader-page" data-back-url="{{ back_url }}" data-work-id="{{ work_id }}" data-file-id="{{ file_id }}">
   <header class="reader-header">
     <span class="reader-title">{{ title }}</span>
     <span class="reader-top-actions">
       <a href="{{ download_url }}">下载</a>
-      <button type="button" id="reader-landscape" title="锁定横屏">横屏</button>
-      <button type="button" id="reader-portrait" title="锁定竖屏">竖屏</button>
-      <span id="reader-orientation-status" class="reader-status" role="status" hidden></span>
+      <button type="button" id="reader-maximize">最大化</button>
       <button type="button" id="reader-back">返回书库</button>
       <button type="button" id="reader-settings-toggle">设置</button>
       <button type="button" id="reader-close">关闭</button>
@@ -85,6 +83,11 @@
           <button type="button" id="reader-zoom-in">A+</button>
         </span>
       {% endif %}
+      <span class="reader-orientation-actions">
+        <button type="button" id="reader-landscape" title="锁定横屏">横屏</button>
+        <button type="button" id="reader-portrait" title="锁定竖屏">竖屏</button>
+        <span id="reader-orientation-status" class="reader-status" role="status" hidden></span>
+      </span>
     </span>
   </footer>
 
@@ -113,8 +116,8 @@
     </label>
   </div>
 
-  <script src="/static/reader-settings.js?v=19"></script>
-  <script src="/static/bookmarks.js?v=19"></script>
+  <script src="/static/reader-settings.js?v=20"></script>
+  <script src="/static/bookmarks.js?v=20"></script>
 
   {% if has_toc %}
   <aside id="reader-toc" class="reader-toc" hidden>
@@ -126,7 +129,7 @@
   </aside>
   {% endif %}
 
-  <script src="/static/progress.js?v=19"></script>
+  <script src="/static/progress.js?v=20"></script>
 
   {% if is_epub %}
   <div class="kindle-reader">
@@ -552,7 +555,7 @@
     <div id="pdf-status" class="pdf-status">正在加载 PDF…</div>
   </div>
   <script src="/static/pdfjs/pdf.min.js"></script>
-  <script src="/static/reader-pdf.js?v=19"></script>
+  <script src="/static/reader-pdf.js?v=20"></script>
   {% endif %}
 
   {% if is_txt %}
@@ -560,7 +563,7 @@
     <div id="txt-viewport" class="txt-viewport"><div id="txt-content" class="txt-content"></div></div>
     <div id="txt-status" class="kindle-status">正在加载文本…</div>
   </div>
-  <script src="/static/reader-txt.js?v=19"></script>
+  <script src="/static/reader-txt.js?v=20"></script>
   {% endif %}
 
   {% if is_kindle %}
@@ -568,7 +571,7 @@
     <foliate-view id="kindle-view"></foliate-view>
     <div id="kindle-status" class="kindle-status">正在加载电子书…</div>
   </div>
-  <script type="module" src="/static/reader-kindle.js?v=19"></script>
+  <script type="module" src="/static/reader-kindle.js?v=20"></script>
   {% endif %}
 
   {% if !supported %}
@@ -633,7 +636,9 @@
       });
     })();
   </script>
-  <script src="/static/reader-orientation.js?v=19"></script>
-  <script src="/static/reader-panels.js?v=19"></script>
+  <button type="button" id="reader-restore" class="reader-restore" hidden>退出最大化</button>
+  <script src="/static/reader-orientation.js?v=20"></script>
+  <script src="/static/reader-maximize.js?v=20"></script>
+  <script src="/static/reader-panels.js?v=20"></script>
 </body>
 </html>

@@ -58,11 +58,42 @@ body.reader-page {
   flex: 0 0 auto;
   display: flex;
   justify-content: center;
-  padding: 0.4rem 0.6rem calc(0.4rem + env(safe-area-inset-bottom));
+  padding: 0.4rem calc(0.6rem + env(safe-area-inset-right, 0px)) calc(0.5rem + env(safe-area-inset-bottom, 0px)) calc(0.6rem + env(safe-area-inset-left, 0px));
   background: #fff;
   border-top: 1px solid #e2ddd3;
   font-size: 0.9rem;
 }
+@media (orientation: landscape) {
+  .reader-footer { padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px)); }
+}
+.reader-orientation-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+.reader-restore {
+  position: fixed;
+  top: calc(0.55rem + env(safe-area-inset-top, 0px));
+  right: calc(0.55rem + env(safe-area-inset-right, 0px));
+  z-index: 40;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid #d8d2c6;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #3d5a80;
+  font: inherit;
+  font-size: 0.85rem;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+}
+.reader-restore[hidden] { display: none; }
+body.reader-maximized .reader-header,
+body.reader-maximized .reader-footer { display: none; }
+body.reader-maximized > .kindle-reader,
+body.reader-maximized > .pdf-reader,
+body.reader-maximized > .txt-reader,
+body.reader-maximized > .reader-message { order: 0; }
 body.reader-page > .kindle-reader,
 body.reader-page > .pdf-reader,
 body.reader-page > .txt-reader,

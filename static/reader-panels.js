@@ -39,7 +39,7 @@
     setOpen('bookmarks', false);
   }
 
-  function toggle(name) {
+  function togglePanel(name) {
     if (!panels[name]) return;
     const open = !isOpen(name);
     if (open) {
@@ -54,7 +54,7 @@
     if (toggleEl) {
       toggleEl.addEventListener('click', function (event) {
         event.stopPropagation();
-        toggle(name);
+        togglePanel(name);
       });
     }
     const closeEl = closeButtons[name];
@@ -65,8 +65,7 @@
         setOpen(name, false);
       });
     }
-    const toggle = toggles[name];
-    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    if (toggleEl) toggleEl.setAttribute('aria-expanded', 'false');
   });
 
   document.addEventListener('click', function (event) {
@@ -78,7 +77,7 @@
 
   window.llibraryPanels = {
     closeAll: closeAll,
-    toggle: toggle,
+    toggle: togglePanel,
     isOpen: isOpen
   };
 })();
