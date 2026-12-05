@@ -3192,12 +3192,9 @@ mod tests {
         assert!(body.contains("id=\"reader-pages\""));
         assert!(body.contains("reader-zoom-in"));
         assert!(body.contains("reader-jump"));
-        assert!(body.contains("reader-landscape"));
-        assert!(body.contains("reader-portrait"));
         assert!(body.contains("reader-maximize"));
         assert!(body.contains("reader-restore"));
         assert!(body.contains("reader-panels.js"));
-        assert!(body.contains("reader-orientation.js"));
         assert!(body.contains("reader-maximize.js"));
 
         let response = app
@@ -3212,7 +3209,6 @@ mod tests {
             "/static/pdfjs/pdf.worker.min.js",
             "/static/reader-kindle.js",
             "/static/reader-panels.js",
-            "/static/reader-orientation.js",
             "/static/reader-maximize.js",
             "/static/foliate/view.js",
             "/static/foliate/mobi.js",

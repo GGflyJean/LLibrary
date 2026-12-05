@@ -50,8 +50,6 @@ body.reader-page {
   background: #e9e4da;
   border-radius: 0.35rem;
 }
-.reader-status { color: #6d675f; font-size: 0.8rem; }
-.reader-status[hidden] { display: none; }
 .reader-header { order: 0; }
 .reader-footer {
   order: 2;
@@ -65,12 +63,6 @@ body.reader-page {
 }
 @media (orientation: landscape) {
   .reader-footer { padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px)); }
-}
-.reader-orientation-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  flex-wrap: wrap;
 }
 .reader-restore {
   position: fixed;
