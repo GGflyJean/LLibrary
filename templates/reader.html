@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{{ title }}</title>
-  <link rel="stylesheet" href="/static/reader.css?v=22">
+  <link rel="stylesheet" href="/static/reader.css?v=23">
 </head>
 <body class="reader-page" data-back-url="{{ back_url }}" data-work-id="{{ work_id }}" data-file-id="{{ file_id }}">
   <header class="reader-header">
     <span class="reader-title">{{ title }}</span>
     <span class="reader-top-actions">
-      <a href="{{ download_url }}" download target="_blank" rel="noopener">下载</a>
+      <a href="{{ download_url }}" download>下载</a>
       <button type="button" id="reader-maximize">最大化</button>
       <button type="button" id="reader-back">返回书库</button>
       <button type="button" id="reader-settings-toggle">设置</button>
@@ -109,10 +109,14 @@
       <input type="checkbox" id="reader-dblclick-toggle">
       双击页面翻到下一页
     </label>
+    <label class="reader-settings-toggle">
+      <input type="checkbox" id="reader-eye-protection">
+      护眼模式（浅绿色背景）
+    </label>
   </div>
 
-  <script src="/static/reader-settings.js?v=22"></script>
-  <script src="/static/bookmarks.js?v=22"></script>
+  <script src="/static/reader-settings.js?v=23"></script>
+  <script src="/static/bookmarks.js?v=23"></script>
 
   {% if has_toc %}
   <aside id="reader-toc" class="reader-toc" hidden>
@@ -124,7 +128,7 @@
   </aside>
   {% endif %}
 
-  <script src="/static/progress.js?v=22"></script>
+  <script src="/static/progress.js?v=23"></script>
 
   {% if is_epub %}
   <div class="kindle-reader">
@@ -199,6 +203,50 @@
         flow: 'scrolled-doc',
         spread: 'none'
       });
+
+      const EYE_KEY = 'llibrary:eye-protection';
+      const EYE_STYLE_ID = 'llibrary-eye-style';
+      let eyeEnabled = localStorage.getItem(EYE_KEY) === '1';
+
+      function eyeStyleText() {
+        return 'html, body { background: #c7edcc !important; color: #22372a !important; }' +
+          'body * { color: #22372a !important; }' +
+          'a { color: #2b6b42 !important; }';
+      }
+
+      function applyEyeToDoc(doc) {
+        if (!doc || !doc.documentElement) return;
+        let style = doc.getElementById(EYE_STYLE_ID);
+        if (eyeEnabled) {
+          if (!style) {
+            style = doc.createElement('style');
+            style.id = EYE_STYLE_ID;
+            style.textContent = eyeStyleText();
+            (doc.head || doc.documentElement).appendChild(style);
+          }
+        } else if (style) {
+          style.remove();
+        }
+      }
+
+      function applyEyeToAll() {
+        try {
+          if (typeof rendition.getContents === 'function') {
+            rendition.getContents().forEach(function (content) {
+              applyEyeToDoc(content.document || content.doc);
+            });
+            return;
+          }
+        } catch (error) { /* fall through */ }
+        viewer.querySelectorAll('iframe').forEach(function (frame) {
+          try { applyEyeToDoc(frame.contentDocument); } catch (error) { /* ignore */ }
+        });
+      }
+
+      window.llibraryApplyEyeProtection = function (enabled) {
+        eyeEnabled = !!enabled;
+        applyEyeToAll();
+      };
       const saved = localStorage.getItem(key);
       const status = document.getElementById('epub-status');
       let pendingPercent = 0;
@@ -495,7 +543,10 @@
         });
       }
       rendition.on('rendered', function (section, view) {
-        if (view && view.document) attachGestures(view.document);
+        if (view && view.document) {
+          attachGestures(view.document);
+          applyEyeToDoc(view.document);
+        }
       });
 
       document.addEventListener('keydown', function (event) {
@@ -550,7 +601,7 @@
     <div id="pdf-status" class="pdf-status">正在加载 PDF…</div>
   </div>
   <script src="/static/pdfjs/pdf.min.js"></script>
-  <script src="/static/reader-pdf.js?v=22"></script>
+  <script src="/static/reader-pdf.js?v=23"></script>
   {% endif %}
 
   {% if is_txt %}
@@ -558,7 +609,7 @@
     <div id="txt-viewport" class="txt-viewport"><div id="txt-content" class="txt-content"></div></div>
     <div id="txt-status" class="kindle-status">正在加载文本…</div>
   </div>
-  <script src="/static/reader-txt.js?v=22"></script>
+  <script src="/static/reader-txt.js?v=23"></script>
   {% endif %}
 
   {% if is_kindle %}
@@ -566,13 +617,13 @@
     <foliate-view id="kindle-view"></foliate-view>
     <div id="kindle-status" class="kindle-status">正在加载电子书…</div>
   </div>
-  <script type="module" src="/static/reader-kindle.js?v=22"></script>
+  <script type="module" src="/static/reader-kindle.js?v=23"></script>
   {% endif %}
 
   {% if !supported %}
   <div class="reader-message">
     <p>{{ message }}</p>
-    <p><a href="{{ download_url }}" download target="_blank" rel="noopener">下载文件</a></p>
+    <p><a href="{{ download_url }}" download>下载文件</a></p>
   </div>
   {% endif %}
 
@@ -632,7 +683,7 @@
     })();
   </script>
   <button type="button" id="reader-restore" class="reader-restore" hidden>退出最大化</button>
-  <script src="/static/reader-maximize.js?v=22"></script>
-  <script src="/static/reader-panels.js?v=22"></script>
+  <script src="/static/reader-maximize.js?v=23"></script>
+  <script src="/static/reader-panels.js?v=23"></script>
 </body>
 </html>

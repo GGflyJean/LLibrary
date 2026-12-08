@@ -1,16 +1,31 @@
 (function () {
-  const STORAGE_KEY = 'llibrary:dblclick-next';
+  const DBLCLICK_KEY = 'llibrary:dblclick-next';
+  const EYE_KEY = 'llibrary:eye-protection';
   const panel = document.getElementById('reader-settings');
   const toggle = document.getElementById('reader-settings-toggle');
   const close = document.getElementById('reader-settings-close');
   const checkbox = document.getElementById('reader-dblclick-toggle');
+  const eyeCheckbox = document.getElementById('reader-eye-protection');
 
-  function enabled() {
-    return localStorage.getItem(STORAGE_KEY) !== '0';
+  function doubleClickEnabled() {
+    return localStorage.getItem(DBLCLICK_KEY) !== '0';
+  }
+
+  function eyeEnabled() {
+    return localStorage.getItem(EYE_KEY) === '1';
+  }
+
+  function applyEye(enabled) {
+    document.body.classList.toggle('reader-eye', enabled);
+    if (eyeCheckbox) eyeCheckbox.checked = enabled;
+    if (typeof window.llibraryApplyEyeProtection === 'function') {
+      try { window.llibraryApplyEyeProtection(enabled); } catch (error) { /* ignore */ }
+    }
   }
 
   function apply() {
-    if (checkbox) checkbox.checked = enabled();
+    if (checkbox) checkbox.checked = doubleClickEnabled();
+    applyEye(eyeEnabled());
   }
 
   function open() {
@@ -33,7 +48,13 @@
   if (close) close.addEventListener('click', closePanel);
   if (checkbox) {
     checkbox.addEventListener('change', function () {
-      localStorage.setItem(STORAGE_KEY, checkbox.checked ? '1' : '0');
+      localStorage.setItem(DBLCLICK_KEY, checkbox.checked ? '1' : '0');
+    });
+  }
+  if (eyeCheckbox) {
+    eyeCheckbox.addEventListener('change', function () {
+      localStorage.setItem(EYE_KEY, eyeCheckbox.checked ? '1' : '0');
+      applyEye(eyeCheckbox.checked);
     });
   }
   document.addEventListener('click', function (event) {
@@ -46,5 +67,5 @@
   });
 
   apply();
-  window.llibraryDoubleClickNextEnabled = enabled;
+  window.llibraryDoubleClickNextEnabled = doubleClickEnabled;
 })();

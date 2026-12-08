@@ -1389,10 +1389,12 @@ async fn file(
     let mut response = Response::new(body);
     *response.status_mut() = status;
     let response_headers = response.headers_mut();
-    response_headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(record.mime_type()),
-    );
+    let content_type = if query.download.is_some() {
+        "application/octet-stream"
+    } else {
+        record.mime_type()
+    };
+    response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     response_headers.insert(
         header::CONTENT_LENGTH,
@@ -1411,8 +1413,23 @@ async fn file(
     } else {
         "inline"
     };
+    let ascii_filename: String = filename
+        .chars()
+        .map(|character| {
+            if character.is_ascii_graphic() && character != '"' && character != '\\' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ascii_filename = if ascii_filename.is_empty() {
+        format!("download.{}", record.format)
+    } else {
+        ascii_filename
+    };
     let disposition = format!(
-        "{disposition_type}; filename*=UTF-8''{}",
+        "{disposition_type}; filename=\"{ascii_filename}\"; filename*=UTF-8''{}",
         utf8_percent_encode(&filename, NON_ALPHANUMERIC)
     );
     if let Ok(value) = HeaderValue::from_str(&disposition) {
@@ -2846,6 +2863,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/octet-stream"
+        );
         assert!(response
             .headers()
             .get(header::CONTENT_DISPOSITION)
@@ -2853,6 +2874,13 @@ mod tests {
             .to_str()
             .unwrap()
             .starts_with("attachment;"));
+        assert!(response
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("filename="));
 
         let response = app
             .clone()
@@ -3194,6 +3222,7 @@ mod tests {
         assert!(body.contains("reader-jump"));
         assert!(body.contains("reader-maximize"));
         assert!(body.contains("reader-restore"));
+        assert!(body.contains("reader-eye-protection"));
         assert!(body.contains("reader-panels.js"));
         assert!(body.contains("reader-maximize.js"));
 

@@ -1,4 +1,4 @@
-const CACHE = 'llibrary-v22';
+const CACHE = 'llibrary-v23';
 const ASSETS = [
   '/static/style.css',
   '/static/progress.js',

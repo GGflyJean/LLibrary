@@ -146,12 +146,47 @@ if (root && view) {
     }
   }
 
+  const EYE_KEY = 'llibrary:eye-protection'
+  const EYE_STYLE_ID = 'llibrary-eye-style'
+  let eyeEnabled = localStorage.getItem(EYE_KEY) === '1'
+
+  const applyEyeToDoc = (doc) => {
+    if (!doc || !doc.documentElement) return
+    let style = doc.getElementById(EYE_STYLE_ID)
+    if (eyeEnabled) {
+      if (!style) {
+        style = doc.createElement('style')
+        style.id = EYE_STYLE_ID
+        style.textContent = 'html, body { background: #c7edcc !important; color: #22372a !important; }' +
+          'body * { color: #22372a !important; }' +
+          'a { color: #2b6b42 !important; }'
+        const head = doc.head || doc.documentElement
+        head.appendChild(style)
+      }
+    } else if (style) {
+      style.remove()
+    }
+  }
+
+  const applyEyeToAll = () => {
+    let contents = []
+    try { contents = view.renderer?.getContents?.() || [] } catch (error) { /* ignore */ }
+    for (const entry of contents) applyEyeToDoc(entry && entry.doc)
+  }
+
+  window.llibraryApplyEyeProtection = (enabled) => {
+    eyeEnabled = !!enabled
+    applyEyeToAll()
+  }
+
   const attachPanelClose = () => {
     let contents = []
     try { contents = view.renderer?.getContents?.() || [] } catch (error) { /* ignore */ }
     for (const entry of contents) {
       const doc = entry && entry.doc
-      if (!doc || doc.__llibraryPanelClose) continue
+      if (!doc) continue
+      applyEyeToDoc(doc)
+      if (doc.__llibraryPanelClose) continue
       doc.__llibraryPanelClose = true
       doc.addEventListener('click', () => {
         if (window.llibraryPanels) window.llibraryPanels.closeAll()

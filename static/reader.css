@@ -306,3 +306,26 @@ body.reader-page.in-overlay .reader-header { padding-left: 3.8rem; }
   font-size: 0.95rem;
 }
 .kindle-status[hidden] { display: none; }
+
+body.reader-eye { background: #c7edcc; color: #22372a; }
+body.reader-eye .reader-header,
+body.reader-eye .reader-footer,
+body.reader-eye .reader-toc,
+body.reader-eye .reader-settings {
+  background: #d7f0da;
+  border-color: #a9cdb0;
+}
+body.reader-eye .reader-actions a,
+body.reader-eye .reader-actions button,
+body.reader-eye .reader-top-actions a,
+body.reader-eye .reader-top-actions button,
+body.reader-eye .reader-toc-list a,
+body.reader-eye .reader-settings-head button {
+  color: #2b5d3a;
+}
+body.reader-eye .reader-toc-list a.active { color: #1d6b3a; }
+body.reader-eye .txt-reader,
+body.reader-eye .txt-viewport { background: #c7edcc; }
+body.reader-eye .txt-content { color: #22372a; }
+body.reader-eye .pdf-reader { background: #9fbfa6; }
+body.reader-eye .pdf-canvas { filter: sepia(0.15) hue-rotate(55deg) brightness(0.96) saturate(0.9); }
