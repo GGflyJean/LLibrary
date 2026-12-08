@@ -52,17 +52,14 @@ body.reader-page {
 }
 .reader-header { order: 0; }
 .reader-footer {
-  order: 2;
+  order: 1;
   flex: 0 0 auto;
   display: flex;
   justify-content: center;
-  padding: 0.4rem calc(0.6rem + env(safe-area-inset-right, 0px)) calc(0.5rem + env(safe-area-inset-bottom, 0px)) calc(0.6rem + env(safe-area-inset-left, 0px));
+  padding: 0.45rem calc(0.6rem + env(safe-area-inset-right, 0px)) 0.45rem calc(0.6rem + env(safe-area-inset-left, 0px));
   background: #fff;
-  border-top: 1px solid #e2ddd3;
+  border-bottom: 1px solid #e2ddd3;
   font-size: 0.9rem;
-}
-@media (orientation: landscape) {
-  .reader-footer { padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px)); }
 }
 .reader-restore {
   position: fixed;
@@ -89,7 +86,7 @@ body.reader-maximized > .reader-message { order: 0; }
 body.reader-page > .kindle-reader,
 body.reader-page > .pdf-reader,
 body.reader-page > .txt-reader,
-body.reader-page > .reader-message { order: 1; }
+body.reader-page > .reader-message { order: 2; }
 .reader-footer .reader-actions { justify-content: center; }
 body.reader-page.in-overlay .reader-header { padding-left: 3.8rem; }
 .reader-settings {
