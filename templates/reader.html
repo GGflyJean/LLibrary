@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{{ title }}</title>
-  <link rel="stylesheet" href="/static/reader.css?v=23">
+  <link rel="stylesheet" href="/static/reader.css?v=24">
 </head>
 <body class="reader-page" data-back-url="{{ back_url }}" data-work-id="{{ work_id }}" data-file-id="{{ file_id }}">
   <header class="reader-header">
@@ -109,14 +109,21 @@
       <input type="checkbox" id="reader-dblclick-toggle">
       双击页面翻到下一页
     </label>
-    <label class="reader-settings-toggle">
-      <input type="checkbox" id="reader-eye-protection">
-      护眼模式（浅绿色背景）
+    <label class="reader-settings-field">
+      <span>护眼颜色</span>
+      <select id="reader-eye-color">
+        <option value="off">关闭</option>
+        <option value="green">浅绿</option>
+        <option value="bean">豆沙绿</option>
+        <option value="sepia">米黄</option>
+        <option value="warm">暖灰</option>
+        <option value="blue">淡蓝</option>
+      </select>
     </label>
   </div>
 
-  <script src="/static/reader-settings.js?v=23"></script>
-  <script src="/static/bookmarks.js?v=23"></script>
+  <script src="/static/reader-settings.js?v=24"></script>
+  <script src="/static/bookmarks.js?v=24"></script>
 
   {% if has_toc %}
   <aside id="reader-toc" class="reader-toc" hidden>
@@ -128,7 +135,7 @@
   </aside>
   {% endif %}
 
-  <script src="/static/progress.js?v=23"></script>
+  <script src="/static/progress.js?v=24"></script>
 
   {% if is_epub %}
   <div class="kindle-reader">
@@ -204,26 +211,33 @@
         spread: 'none'
       });
 
-      const EYE_KEY = 'llibrary:eye-protection';
       const EYE_STYLE_ID = 'llibrary-eye-style';
-      let eyeEnabled = localStorage.getItem(EYE_KEY) === '1';
 
-      function eyeStyleText() {
-        return 'html, body { background: #c7edcc !important; color: #22372a !important; }' +
-          'body * { color: #22372a !important; }' +
-          'a { color: #2b6b42 !important; }';
+      function eyePalette() {
+        const name = document.body.dataset.eyeColor || 'green';
+        if (typeof window.llibraryEyePalette === 'function') return window.llibraryEyePalette(name);
+        return { bg: '#c7edcc', text: '#22372a', accent: '#2b6b42' };
+      }
+
+      function eyeStyleText(palette) {
+        return 'html, body { background: ' + palette.bg + ' !important; color: ' + palette.text + ' !important; }' +
+          'body > * { background-color: transparent !important; }' +
+          'body * { color: ' + palette.text + ' !important; }' +
+          'a { color: ' + palette.accent + ' !important; }';
       }
 
       function applyEyeToDoc(doc) {
         if (!doc || !doc.documentElement) return;
+        const enabled = document.body.classList.contains('reader-eye');
         let style = doc.getElementById(EYE_STYLE_ID);
-        if (eyeEnabled) {
+        if (enabled) {
+          const text = eyeStyleText(eyePalette());
           if (!style) {
             style = doc.createElement('style');
             style.id = EYE_STYLE_ID;
-            style.textContent = eyeStyleText();
             (doc.head || doc.documentElement).appendChild(style);
           }
+          style.textContent = text;
         } else if (style) {
           style.remove();
         }
@@ -243,8 +257,7 @@
         });
       }
 
-      window.llibraryApplyEyeProtection = function (enabled) {
-        eyeEnabled = !!enabled;
+      window.llibraryApplyEyeProtection = function () {
         applyEyeToAll();
       };
       const saved = localStorage.getItem(key);
@@ -601,7 +614,7 @@
     <div id="pdf-status" class="pdf-status">正在加载 PDF…</div>
   </div>
   <script src="/static/pdfjs/pdf.min.js"></script>
-  <script src="/static/reader-pdf.js?v=23"></script>
+  <script src="/static/reader-pdf.js?v=24"></script>
   {% endif %}
 
   {% if is_txt %}
@@ -609,7 +622,7 @@
     <div id="txt-viewport" class="txt-viewport"><div id="txt-content" class="txt-content"></div></div>
     <div id="txt-status" class="kindle-status">正在加载文本…</div>
   </div>
-  <script src="/static/reader-txt.js?v=23"></script>
+  <script src="/static/reader-txt.js?v=24"></script>
   {% endif %}
 
   {% if is_kindle %}
@@ -617,7 +630,7 @@
     <foliate-view id="kindle-view"></foliate-view>
     <div id="kindle-status" class="kindle-status">正在加载电子书…</div>
   </div>
-  <script type="module" src="/static/reader-kindle.js?v=23"></script>
+  <script type="module" src="/static/reader-kindle.js?v=24"></script>
   {% endif %}
 
   {% if !supported %}
@@ -683,7 +696,7 @@
     })();
   </script>
   <button type="button" id="reader-restore" class="reader-restore" hidden>退出最大化</button>
-  <script src="/static/reader-maximize.js?v=23"></script>
-  <script src="/static/reader-panels.js?v=23"></script>
+  <script src="/static/reader-maximize.js?v=24"></script>
+  <script src="/static/reader-panels.js?v=24"></script>
 </body>
 </html>

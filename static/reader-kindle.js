@@ -146,23 +146,31 @@ if (root && view) {
     }
   }
 
-  const EYE_KEY = 'llibrary:eye-protection'
   const EYE_STYLE_ID = 'llibrary-eye-style'
-  let eyeEnabled = localStorage.getItem(EYE_KEY) === '1'
+
+  const eyePalette = () => {
+    const name = document.body.dataset.eyeColor || 'green'
+    if (typeof window.llibraryEyePalette === 'function') return window.llibraryEyePalette(name)
+    return { bg: '#c7edcc', text: '#22372a', accent: '#2b6b42' }
+  }
 
   const applyEyeToDoc = (doc) => {
     if (!doc || !doc.documentElement) return
+    const enabled = document.body.classList.contains('reader-eye')
     let style = doc.getElementById(EYE_STYLE_ID)
-    if (eyeEnabled) {
+    if (enabled) {
+      const palette = eyePalette()
+      const text = 'html, body { background: ' + palette.bg + ' !important; color: ' + palette.text + ' !important; }' +
+        'body > * { background-color: transparent !important; }' +
+        'body * { color: ' + palette.text + ' !important; }' +
+        'a { color: ' + palette.accent + ' !important; }'
       if (!style) {
         style = doc.createElement('style')
         style.id = EYE_STYLE_ID
-        style.textContent = 'html, body { background: #c7edcc !important; color: #22372a !important; }' +
-          'body * { color: #22372a !important; }' +
-          'a { color: #2b6b42 !important; }'
         const head = doc.head || doc.documentElement
         head.appendChild(style)
       }
+      style.textContent = text
     } else if (style) {
       style.remove()
     }
@@ -174,8 +182,7 @@ if (root && view) {
     for (const entry of contents) applyEyeToDoc(entry && entry.doc)
   }
 
-  window.llibraryApplyEyeProtection = (enabled) => {
-    eyeEnabled = !!enabled
+  window.llibraryApplyEyeProtection = () => {
     applyEyeToAll()
   }
 

@@ -3222,7 +3222,7 @@ mod tests {
         assert!(body.contains("reader-jump"));
         assert!(body.contains("reader-maximize"));
         assert!(body.contains("reader-restore"));
-        assert!(body.contains("reader-eye-protection"));
+        assert!(body.contains("reader-eye-color"));
         assert!(body.contains("reader-panels.js"));
         assert!(body.contains("reader-maximize.js"));
 
